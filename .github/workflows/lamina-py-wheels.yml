@@ -16,31 +16,36 @@ jobs:
     name: Build abi3 manylinux2014 wheel
     runs-on: ubuntu-latest
     steps:
-      # The family crates depend on their siblings by version and by path, so
-      # check them out side by side. The siblings are public, so the default
-      # token reads them. They're checked out at their default branches, which
-      # must carry the versions this branch depends on (argloc 0.3.1,
-      # lamina-* 0.1.0).
       - uses: actions/checkout@v4
         with:
           path: lamina-mode
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Load pinned sibling revisions
+        id: deps
+        working-directory: lamina-mode
+        run: python3 .scripts/release_metadata.py outputs
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/argloc
+          ref: ${{ steps.deps.outputs.argloc }}
           path: argloc
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-core
+          ref: ${{ steps.deps.outputs.lamina_core }}
           path: lamina-core
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-units
+          ref: ${{ steps.deps.outputs.lamina_units }}
           path: lamina-units
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-materials
+          ref: ${{ steps.deps.outputs.lamina_materials }}
           path: lamina-materials
-
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
@@ -50,9 +55,22 @@ jobs:
       - name: Install maturin and zig
         run: python -m pip install "maturin>=1.9,<2" ziglang
 
+      - name: Verify pinned sources
+        working-directory: lamina-mode
+        run: python3 .scripts/release_metadata.py verify
+
       - name: Build wheel
         working-directory: lamina-mode/lamina-py
         run: maturin build --release --locked --zig --compatibility manylinux2014 --out "$GITHUB_WORKSPACE/dist"
+
+      - name: Record wheel evidence
+        working-directory: lamina-mode
+        run: python3 .scripts/release_metadata.py record --output "$RUNNER_TEMP/lamina-py-evidence" --artifacts "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lamina-py-evidence
+          path: ${{ runner.temp }}/lamina-py-evidence/
 
       - uses: actions/upload-artifact@v4
         with:

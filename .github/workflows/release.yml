@@ -1,65 +1,81 @@
-# Publish lamina-mode to crates.io when a version tag (v<version>) is pushed,
-# with trusted publishing: no stored token.
+# Tags invoke the only publisher. Version/dependency PRs must already be reviewed.
 name: release
-
 on:
   push:
     tags: ["v*"]
-
 permissions:
   contents: read
-
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   publish:
-    name: Publish to crates.io
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
       contents: read
       id-token: write
     steps:
-      # Cargo resolves the sibling path dependencies when it loads the
-      # manifest, so check the siblings out beside this crate. The package
-      # itself depends on them by version.
       - uses: actions/checkout@v4
         with:
           path: lamina-mode
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check tag and load pinned inputs
+        id: deps
+        working-directory: lamina-mode
+        run: |
+          python3 .scripts/release_metadata.py tag --tag "$GITHUB_REF_NAME"
+          python3 .scripts/release_metadata.py outputs
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/argloc
+          ref: ${{ steps.deps.outputs.argloc }}
           path: argloc
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-core
+          ref: ${{ steps.deps.outputs.lamina_core }}
           path: lamina-core
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-units
+          ref: ${{ steps.deps.outputs.lamina_units }}
           path: lamina-units
       - uses: actions/checkout@v4
         with:
           repository: cgubbin/lamina-materials
+          ref: ${{ steps.deps.outputs.lamina_materials }}
           path: lamina-materials
-
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Check the tag matches the crate version
+      - name: Verify pinned sources
         working-directory: lamina-mode
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lamina-mode") | .version')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "tag $GITHUB_REF_NAME does not match lamina-mode $version" >&2
-            exit 1
-          fi
-
-      - name: Dry run
+        run: python3 .scripts/release_metadata.py verify
+      - name: Scientific and regression source tests
         working-directory: lamina-mode
-        run: cargo publish -p lamina-mode --locked --dry-run
-
+        shell: bash
+        run: cargo test --locked --profile release-test --all-targets --all-features 2>&1 | tee "$RUNNER_TEMP/lamina-mode-source-tests.log"
+      - name: Verify the registry-only archive
+        working-directory: lamina-mode
+        shell: bash
+        run: bash .scripts/check-package.sh 2>&1 | tee "$RUNNER_TEMP/lamina-mode-package-tests.log"
+      - name: Record source and artifact evidence
+        if: always()
+        working-directory: lamina-mode
+        run: python3 .scripts/release_metadata.py record --output "$RUNNER_TEMP/lamina-mode-evidence" --artifacts target/package
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lamina-mode-release-evidence
+          path: |
+            ${{ runner.temp }}/lamina-mode-evidence/
+            ${{ runner.temp }}/lamina-mode-*-tests.log
+            lamina-mode/release-dependencies.json
+            lamina-mode/target/package/*.crate
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-
-      - name: Publish
+      - name: Publish validated archive
         working-directory: lamina-mode
         run: cargo publish -p lamina-mode --locked
         env:

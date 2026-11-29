@@ -96,11 +96,14 @@ clean:
 # Release
 # -----------------------
 
-release type:
+release version:
     just preflight
     just test
     just docs
     just lint
-    just readme
 
-    bash .scripts/release.sh {{type}}
+    bash .scripts/release.sh {{version}}
+
+# Publish Python only through its separate tag-triggered workflow.
+release-python version:
+    bash .scripts/release.sh {{version}} python
