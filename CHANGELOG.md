@@ -4,7 +4,10 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
-## Unreleased
+## 0.2.2 (2026-11-29)
+
+- Require core 0.2.1 for the accepted checked-scattering regression APIs.
+- Pin release/wheel source inputs and preserve build evidence.
 
 - Restore the historical Bragg defect pole-tuning example and its independently checked direct-transmission comparison on the current supported API.
 
