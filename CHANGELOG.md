@@ -1,9 +1,14 @@
 # Changelog
 
-The lamina crates (lamina-units, lamina-core, lamina-materials, lamina-mode) are
-released in step until 1.0. Each entry names any shared convention it changes.
+The Lamina crates use independent package versions. Compatibility is validated
+for an explicit source/artifact tuple; it does not require equal version numbers.
+Each entry names any shared convention it changes.
 
 ## Unreleased
+
+- Restore the historical Bragg defect pole-tuning example and its independently checked direct-transmission comparison on the current supported API.
+
+- Correct modal-basis documentation to schema version 2 and distinguish finite-window discovery from field-space completeness. Expand the Python introduction to the implemented eligible modal and pairing surfaces. No records, hashes or APIs change.
 
 ## 0.2.1 (2026-11-27)
 
