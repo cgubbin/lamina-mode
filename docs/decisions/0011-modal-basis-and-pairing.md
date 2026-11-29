@@ -4,9 +4,11 @@ Status: accepted
 
 ## Context
 
-A stack closed by walls on both sides (0009) is a regular problem on a bounded interval: its spectrum is discrete and
-its modes, guided, radiation-like, evanescent and complex, span its fields. A modal basis states which of them it
-holds: every mode in a window of the complex β plane, with evidence that none is missing. Evanescent and complex
+Supported regular scalar problems closed by walls on both sides (0009) have a discrete spectrum on a bounded interval.
+This implementation enumerates guided, radiation-like, evanescent and complex modes within a finite window of the
+complex β plane, with evidence for that finite search. Count reconciliation does not prove that the retained modes
+span the field space. Basis truncation, discretisation, artificial-boundary convergence and physical spectral
+completeness are separate questions. Evanescent and complex
 modes carry no signed power, so the guided normalisation (unit signed power, 0008) does not apply; a basis needs a
 normalisation, sign, order and treatment of near-degenerate modes that hold for every mode, and a pairing under which
 its modes are bi-orthogonal. This note fixes those choices for lamina-mode and the lamina-py records.
@@ -85,8 +87,8 @@ and the largest change of an entry at the last refinement. Every entry comes fro
 refined until each entry changes by less than 1e-9 of max(|entry|, 1 W/m).
 
 **Additive schema.** `lamina.modal_basis_input`, `lamina.modal_basis`, `lamina.modal_profile` and
-`lamina.basis_pairing` are new kinds at schema version 1 (0005). `CONVENTIONS` and every existing kind, its canonical
-form and hash are unchanged. Profiles name the region of every sample: `layer`, `gap`, `pml` or `exterior`.
+`lamina.basis_pairing` were introduced as additive kinds (0005). Current records use schema version 2 under
+[0010](0010-schema-version-2.md). This documentation correction changes no parser, conventions, canonical form or hash. Profiles name the region of every sample: `layer`, `gap`, `pml` or `exterior`.
 
 **Defaults.** The 1e-6 k0 gap and the 1e-8 threshold are kept. On the walled slabs of the tests (TE and TM, PEC and
 PMC), the smallest gap between distinct modes is 8.3e-2 k0 and the largest distance from a mode to its layered-box
@@ -245,7 +247,7 @@ h = 1e-4 t, falling with h as h² (TE) and as h (TM, where E_z jumps at the movi
 with a curvature jump at the base thickness). Two identical cores 2.15 λ apart
 form one group whose block along one core's permittivity is ½ dβ/dε of a single core in every entry.
 
-**Records.** `lamina.basis_projection` and `lamina.basis_local_coupling` are new kinds at schema version 1. They
+**Records.** `lamina.basis_projection` and `lamina.basis_local_coupling` are additive kinds using the current schema version 2 (0010). They
 carry the `definitions` above and a fixed kind `definition` (as in 0008), both checked on parsing; matrices
 serialise rows first as `_real` and `_imag` arrays, absent coefficients as `null`.
 

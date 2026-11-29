@@ -543,6 +543,8 @@ fn reconstruct(
     }
     let beta = Complex::from(beta_per_cm);
     let [lo, hi] = settings.k0_per_cm;
+    // Keep rejection terms separate to mirror the declared validation contract.
+    #[allow(clippy::nonminimal_bool)]
     if !(lo.is_finite() && hi.is_finite() && 0.0 < lo && lo < hi)
         || settings.regular_degree > 24
         || !(3..=4096).contains(&settings.validation_points)

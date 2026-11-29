@@ -973,4 +973,76 @@ mod tests {
             GuidedRegionError::PairContinuity { .. } | GuidedRegionError::BranchClearance { .. }
         ));
     }
+    #[test]
+    fn a_checked_intermediate_pivot_failure_prevents_a_winding_count() {
+        use lamina_core::{
+            AnalyticalMaterialHandle, Constant, DeterminantEvaluationError, FiniteLayerIndex,
+            Scatter4, Scatter4Error, Transfer4,
+        };
+
+        let material = |epsilon| -> Region {
+            AnalyticalMaterialHandle::new(Constant::dielectric(epsilon)).into()
+        };
+        let stack = Stack::builder(material(1.0), material(1.0))
+            .layer(material(-25.0 / 16.0), Length::centimetres(0.3))
+            .finalise();
+        let k0 = 3.0;
+        let beta = C::from(5.0);
+        let scatter = GuidedProblem::guided(
+            stack.clone(),
+            k0,
+            Channel::Coupled,
+            Scatter4::continued_from(k0.into(), beta),
+        )
+        .unwrap();
+        let transfer =
+            GuidedProblem::guided(stack, k0, Channel::Coupled, Transfer4::new()).unwrap();
+        let bounds = ConformalRegion::new(5.0, 5.01, 0.0, 0.01).unwrap();
+        let assumption = AnalyticAssumption::CallerAssumedHolomorphicPoleFree;
+        let scatter_domain = scatter.guided_domain(bounds, assumption).unwrap();
+        let transfer_domain = transfer.guided_domain(bounds, assumption).unwrap();
+
+        let error = scatter.evaluate(&scatter_domain, beta).unwrap_err();
+        assert!(matches!(
+            error,
+            ExecutionError::Optical(source) if matches!(
+                *source,
+                ChartDispersionError::Solver(DeterminantEvaluationError::Backend {
+                    source: Scatter4Error::IllConditionedPivot { layer }
+                }) if layer == FiniteLayerIndex::new(0)
+            )
+        ));
+        assert!(scatter.zeros_in(&scatter_domain).is_err());
+        assert_eq!(transfer.zeros_in(&transfer_domain).unwrap().0, 0);
+    }
+    #[test]
+    fn normal_component_failure_remains_a_named_optical_cause() {
+        use lamina_core::{
+            AnalyticalMaterialHandle, Constant, ConstitutiveError, DeterminantEvaluationError,
+            FiniteLayerIndex, Transfer4, Transfer4Error,
+        };
+        let material = |epsilon| -> Region {
+            AnalyticalMaterialHandle::new(Constant::dielectric(epsilon)).into()
+        };
+        let stack = Stack::builder(material(1.0), material(1.0))
+            .layer(material(0.0), Length::centimetres(0.3))
+            .finalise();
+        let problem =
+            GuidedProblem::guided(stack, 2.0, Channel::Coupled, Transfer4::new()).unwrap();
+        let domain = problem
+            .guided_domain(
+                ConformalRegion::new(3.0, 3.1, -0.01, 0.01).unwrap(),
+                AnalyticAssumption::CallerAssumedHolomorphicPoleFree,
+            )
+            .unwrap();
+        let error = problem.evaluate(&domain, C::from(3.05)).unwrap_err();
+        assert!(
+            matches!(error,ExecutionError::Optical(source) if matches!(*source,
+                ChartDispersionError::Solver(DeterminantEvaluationError::Backend {
+                    source:Transfer4Error::Constitutive(ConstitutiveError::NormalComponentVanishes {region})
+                }) if region==StackRegion::Layer(FiniteLayerIndex::new(0))
+            ))
+        );
+        assert!(problem.zeros_in(&domain).is_err());
+    }
 }
