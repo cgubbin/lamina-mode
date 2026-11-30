@@ -4,7 +4,13 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
-## Unreleased
+## 0.2.2 (2026-11-30)
+
+- Correct the Rust minimum to 1.94: the retained quad-rs 0.4.0 dependency
+  relies on the relaxed BinaryHeap::default bounds; trellis-runner also fails
+  to compile on 1.85. No numerical implementation changes.
+- Require core 0.2.2 for the accepted checked-scattering regression APIs.
+- Pin release/wheel source inputs and preserve build evidence.
 
 - Restore the historical Bragg defect pole-tuning example and its independently checked direct-transmission comparison on the current supported API.
 

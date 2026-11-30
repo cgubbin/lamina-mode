@@ -35,3 +35,8 @@ Python uses `just release-python X.Y.Z`, creating lamina-py-vX.Y.Z. Mode's Cargo
 Python Cargo and pyproject versions must agree. Its existing Linux abi3 wheel
 build and clean Python 3.10/3.13 installed-wheel tests gate PyPI publication.
 Rust and Python tags are separate and should target the reviewed version commit.
+
+The current resolved mode dependency graph requires Rust 1.94 or later. Core
+retains its independently tested Rust 1.85 minimum. Python wheel consumers need
+no Rust compiler; this requirement applies to Rust/source builds. The old 1.85
+mode declaration was contradicted by dependency compile failures.
