@@ -17,8 +17,8 @@ use lamina_core::{
 use ndarray::arr0;
 use std::sync::Arc;
 
-/// A `6 × 6` weight of a form.
-pub(super) type Weight = [[Complex; 6]; 6];
+/// A `6 × 6` weight of a quadratic form on `(E, Z₀H)`.
+pub type Weight = [[Complex; 6]; 6];
 
 /// `Σ f_a[r] W[r][c] f_b[c]` for the bilinear form, `f_a[r]*` for the
 /// Hermitian one.

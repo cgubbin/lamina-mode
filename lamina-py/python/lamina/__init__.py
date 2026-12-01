@@ -52,6 +52,7 @@ __all__ = [
     "Parameter",
     "GuidedSensitivity",
     "GroupIndex",
+    "FieldIntegrals",
     "Layer",
     "Wall",
     "Pml",
@@ -1292,6 +1293,47 @@ class GuidedBasis(_Record):
         text = self._solver().group_index(int(mode_index), float(tolerance))
         return GroupIndex.from_dict(json.loads(text))
 
+    def field_integrals(
+        self,
+        first_mode: int,
+        second_mode: int | None = None,
+        forms: Sequence[str | Mapping[str, Any]] = ("power_flux",),
+    ) -> FieldIntegrals:
+        """Closed-form integrals of quadratic forms of two unit-power modes of this
+        basis over every region: left exterior, each layer, right exterior.
+
+        `second_mode` defaults to `first_mode`. Each form is a name or a mapping:
+
+        - "power_flux": (1/2) ∫ (E_b × H_a*) · x dz in W/m. Its real part summed
+          over regions is the mode's signed power (±1) when a = b.
+        - "cross": (1/2) ∫ (E_a × H_b) · x dz in W/m, unconjugated (the
+          bilinear product of pole-residue normalisation).
+        - "electric_energy": (1/4) ε0 ∫ E_a* · ε E_b dz in J/m².
+        - "magnetic_energy": (1/4) μ0 ∫ H_a* · μ H_b dz in J/m².
+        - {"form": "custom", "weight": W, "conjugate": bool}: ∫ f_a W f_b dz in
+          V²/m on f = (Ex, Ey, Ez, Z0Hx, Z0Hy, Z0Hz), W a 6 × 6 complex array
+          whose rows index the first mode, f_a conjugated when `conjugate`.
+
+        Integrals are exact (not sampled). A side closed by a PML raises
+        `InvalidInput`; a malformed or non-finite weight `InvalidInput`.
+        """
+        second = first_mode if second_mode is None else second_mode
+        specs = []
+        for f in forms:
+            if isinstance(f, str):
+                specs.append({"form": f})
+            else:
+                spec = dict(f)
+                if spec.get("form") == "custom":
+                    w = np.asarray(spec["weight"], dtype=complex)
+                    if w.shape != (6, 6):
+                        raise InvalidInput(f"custom weight must be 6 x 6, got {w.shape}")
+                    spec["weight"] = [[[float(z.real), float(z.imag)] for z in row] for row in w]
+                    spec["conjugate"] = bool(spec.get("conjugate", True))
+                specs.append(spec)
+        text = self._solver().field_integrals(int(first_mode), int(second), _dumps(specs))
+        return FieldIntegrals.from_dict(json.loads(text))
+
     def local_coupling(self, parameter: Parameter, gap_rad_per_m: float | None = None) -> LocalCoupling:
         """The perturbation matrix and coupling coefficients of this basis along a
         fixed-wavelength `parameter`.
@@ -1821,6 +1863,57 @@ def _origins(origins_m: tuple[float, float]) -> list[float]:
     first, second = origins_m
     return [float(first), float(second)]
 
+
+@dataclass(frozen=True, eq=False)
+class FieldIntegrals(_Record):
+    """Closed-form region integrals of quadratic forms of two unit-power modes.
+
+    `values` is a complex array of shape (n_forms, n_regions), regions ordered
+    left exterior, layers left to right, right exterior. `boundaries_m` are the
+    interface positions, the first interface at 0. See
+    `GuidedBasis.field_integrals` for each form's definition and units.
+    """
+
+    conventions: Mapping[str, str]
+    assumption: str
+    input_hash: str
+    first_mode_index: int
+    second_mode_index: int
+    forms: tuple[Mapping[str, Any], ...]
+    values: np.ndarray
+    boundaries_m: np.ndarray
+    _kind = "field_integrals"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "lamina.field_integrals",
+            "schema_version": SCHEMA_VERSION,
+            "conventions": dict(self.conventions),
+            "assumption": self.assumption,
+            "input_hash": self.input_hash,
+            "first_mode_index": self.first_mode_index,
+            "second_mode_index": self.second_mode_index,
+            "forms": [dict(f) for f in self.forms],
+            "values": [[_pair(z) for z in row] for row in self.values],
+            "boundaries_m": [float(z) for z in self.boundaries_m],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> FieldIntegrals:
+        values = np.array([[_c(z) for z in row] for row in d["values"]], dtype=complex)
+        values.setflags(write=False)
+        boundaries = np.array(d["boundaries_m"], dtype=float)
+        boundaries.setflags(write=False)
+        return cls(
+            MappingProxyType(dict(d["conventions"])),
+            d["assumption"],
+            d["input_hash"],
+            d["first_mode_index"],
+            d["second_mode_index"],
+            tuple(MappingProxyType(dict(f)) for f in d["forms"]),
+            values,
+            boundaries,
+        )
 
 def _complex_matrix(re: Sequence[Sequence[float]], im: Sequence[Sequence[float]]) -> np.ndarray:
     return _readonly(np.asarray(re, dtype=float) + 1j * np.asarray(im, dtype=float))

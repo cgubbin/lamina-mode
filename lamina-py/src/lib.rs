@@ -9,6 +9,7 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 
 mod basis;
+mod integrals;
 mod materials;
 mod pair;
 mod records;
@@ -124,6 +125,23 @@ impl NativeBasis {
             .map_err(|e| InvalidInput::new_err(format!("frame: {e}")))?;
         let record = py
             .detach(|| sens::sensitivity(&self.solved, mode_index, parameter, &z_m, frame))
+            .map_err(raise)?;
+        json(&record)
+    }
+
+    /// Closed-form region integrals of serialised forms of two unit-power
+    /// modes, serialised.
+    fn field_integrals(
+        &self,
+        py: Python<'_>,
+        first_mode: usize,
+        second_mode: usize,
+        forms_json: &str,
+    ) -> PyResult<String> {
+        let record = py
+            .detach(|| {
+                integrals::field_integrals(&self.solved, first_mode, second_mode, forms_json)
+            })
             .map_err(raise)?;
         json(&record)
     }
@@ -428,6 +446,7 @@ fn canonical(kind: &str, json: &str) -> PyResult<(String, String)> {
         "local_derivatives" => go::<rec::LocalDerivatives>(json),
         "guided_sensitivity" => go::<rec::GuidedSensitivity>(json),
         "group_index" => go::<rec::GroupIndex>(json),
+        "field_integrals" => go::<rec::FieldIntegrals>(json),
         "guided_power_overlap" => go::<rec::PowerOverlap>(json),
         "guided_overlap_sensitivity" => go::<rec::OverlapSensitivity>(json),
         "guided_reciprocity" => go::<rec::Reciprocity>(json),

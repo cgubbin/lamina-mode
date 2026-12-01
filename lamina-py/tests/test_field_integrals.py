@@ -1,0 +1,87 @@
+"""mode-field-integrals from Python: closed-form region integrals against
+independent quantities (unit power, the certified group index, and quadrature
+of sampled fields)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+import lamina
+
+WAVELENGTH = 1.55e-6
+LEFT, RIGHT = 1.0, 2.085  # air over silica
+LAYERS = [(12.11, 0.22e-6), (3.9, 0.15e-6)]  # silicon, then a nitride-like film
+C = 299_792_458.0
+
+
+@pytest.fixture(scope="module", params=["TE", "TM"])
+def basis(request):
+    stack = lamina.Stack(left=LEFT, layers=LAYERS, right=RIGHT)
+    b = lamina.enumerate_guided_modes(
+        stack, lamina.GuidedRequest(wavelength_m=WAVELENGTH, family=request.param)
+    )
+    assert b.is_complete and len(b.modes) >= 1
+    return b
+
+
+def test_power_flux_sums_to_unit_power(basis):
+    for mode in basis.modes:
+        r = basis.field_integrals(mode.index)
+        assert r.values.shape == (1, len(LAYERS) + 2)
+        assert r.values[0].real.sum() == pytest.approx(1.0, abs=1e-12)
+        assert r.boundaries_m == pytest.approx([0.0, 0.22e-6, 0.37e-6], abs=1e-18)
+
+
+def test_energy_over_power_is_the_group_index(basis):
+    for mode in basis.modes:
+        r = basis.field_integrals(
+            mode.index, forms=("electric_energy", "magnetic_energy", "power_flux")
+        )
+        we, wm, p = r.values.real.sum(axis=1)
+        n_g = basis.group_index(mode.index).value
+        assert C * (we + wm) / p == pytest.approx(n_g, rel=1e-9)
+
+
+def test_custom_weight_matches_sampled_quadrature(basis):
+    eye = np.zeros((6, 6), dtype=complex)
+    eye[0, 0] = eye[1, 1] = eye[2, 2] = 1.0
+    k0 = basis.k0_rad_per_m
+    mode = basis.modes[0]
+    r = basis.field_integrals(mode.index, forms=({"form": "custom", "weight": eye},))
+    n = mode.n_eff.real
+    edges = [0.0, 0.22e-6, 0.37e-6]
+    reach = [20.0 / (k0 * math.sqrt(n * n - eps)) for eps in (LEFT, RIGHT)]
+    # Interface end points are pulled 1e-16 m inside the region: a
+    # one-ulp nudge in metres does not survive the solver's unit conversion,
+    # and E_z (TM) jumps across the interface.
+    spans = [(-reach[0], 0.0), (0.0, edges[1]), (edges[1], edges[2]), (edges[2], edges[2] + reach[1])]
+    inset = [(0.0, 1.0), (1.0, 1.0), (1.0, 1.0), (1.0, 0.0)]
+    for region, ((a, b), (ia, ib)) in enumerate(zip(spans, inset)):
+        a, b = a + ia * 1e-16, b - ib * 1e-16
+        z = np.linspace(a, b, 20_001)
+        e = basis.sample_fields(mode.index, z).electric_v_per_m
+        density = np.sum(np.abs(e) ** 2, axis=1)
+        h = (b - a) / (len(z) - 1)
+        simpson = h / 3 * (density[0] + 4 * density[1:-1:2].sum() + 2 * density[2:-1:2].sum() + density[-1])
+        assert r.values[0, region].real == pytest.approx(simpson, rel=1e-8), region
+
+
+def test_record_round_trips(basis):
+    r = basis.field_integrals(0, forms=("power_flux", "cross"))
+    again = lamina.FieldIntegrals.from_json(r.to_json())
+    assert again.canonical_hash() == r.canonical_hash()
+    np.testing.assert_array_equal(again.values, r.values)
+
+
+def test_invalid_forms_raise(basis):
+    with pytest.raises(lamina.InvalidInput):
+        basis.field_integrals(0, forms=({"form": "custom", "weight": np.eye(5)},))
+    bad = np.zeros((6, 6), dtype=complex)
+    bad[0, 0] = np.nan
+    with pytest.raises(lamina.InvalidInput):
+        basis.field_integrals(0, forms=({"form": "custom", "weight": bad},))
+    with pytest.raises(lamina.InvalidInput):
+        basis.field_integrals(0, forms=("not_a_form",))
