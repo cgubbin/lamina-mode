@@ -10,7 +10,7 @@ repository = "https://github.com/cgubbin/lamina-mode"
 readme = "README.md"
 keywords = ["photonics", "waveguide", "optics", "electromagnetics", "modes"]
 categories = ["science", "mathematics"]
-include = ["src/**/*.rs", "examples/**/*", "tests/**/*.rs", "docs/**/*.md", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE*"]
+include = ["/src/**/*.rs", "/examples/**/*", "/tests/**/*.rs", "/docs/**/*.md", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE*"]
 
 [lib]
 name = "lamina_mode"
