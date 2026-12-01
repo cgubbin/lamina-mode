@@ -1302,10 +1302,10 @@ pub fn check_identity<R: Record>(record: &R) -> Result<(), String> {
             "schema version {version} is not supported (this build reads {SCHEMA_VERSION})"
         ));
     }
-    if let Some(conventions) = record.conventions() {
-        if *conventions != Conventions::current() {
-            return Err("conventions differ from this schema version's".into());
-        }
+    if let Some(conventions) = record.conventions()
+        && *conventions != Conventions::current()
+    {
+        return Err("conventions differ from this schema version's".into());
     }
     record.check()
 }

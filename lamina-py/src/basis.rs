@@ -662,12 +662,12 @@ pub fn local_coupling(
         }
         _ => {}
     }
-    if let Some(gap) = gap_rad_per_m {
-        if !(gap.is_finite() && gap >= 0.) {
-            return invalid(format!(
-                "gap_rad_per_m must be finite and non-negative, got {gap}"
-            ));
-        }
+    if let Some(gap) = gap_rad_per_m
+        && !(gap.is_finite() && gap >= 0.)
+    {
+        return invalid(format!(
+            "gap_rad_per_m must be finite and non-negative, got {gap}"
+        ));
     }
     let input = &solved.record.input;
     let k0_cm = k0_rad_per_m(input.wavelength_m) * M_PER_CM;
