@@ -1315,23 +1315,10 @@ class GuidedBasis(_Record):
           whose rows index the first mode, f_a conjugated when `conjugate`.
 
         Integrals are exact (not sampled). A side closed by a PML raises
-        `InvalidInput`; a malformed or non-finite weight `InvalidInput`.
+        `UnsupportedTermination`; a malformed or non-finite weight `InvalidInput`.
         """
         second = first_mode if second_mode is None else second_mode
-        specs = []
-        for f in forms:
-            if isinstance(f, str):
-                specs.append({"form": f})
-            else:
-                spec = dict(f)
-                if spec.get("form") == "custom":
-                    w = np.asarray(spec["weight"], dtype=complex)
-                    if w.shape != (6, 6):
-                        raise InvalidInput(f"custom weight must be 6 x 6, got {w.shape}")
-                    spec["weight"] = [[[float(z.real), float(z.imag)] for z in row] for row in w]
-                    spec["conjugate"] = bool(spec.get("conjugate", True))
-                specs.append(spec)
-        text = self._solver().field_integrals(int(first_mode), int(second), _dumps(specs))
+        text = self._solver().field_integrals(int(first_mode), int(second), _form_specs(forms))
         return FieldIntegrals.from_dict(json.loads(text))
 
     def local_coupling(self, parameter: Parameter, gap_rad_per_m: float | None = None) -> LocalCoupling:
@@ -1863,6 +1850,23 @@ def _origins(origins_m: tuple[float, float]) -> list[float]:
     first, second = origins_m
     return [float(first), float(second)]
 
+
+def _form_specs(forms: Sequence[str | Mapping[str, Any]]) -> str:
+    """Serialise field-integral forms: names, or mappings with a 6 x 6 custom weight."""
+    specs = []
+    for f in forms:
+        if isinstance(f, str):
+            specs.append({"form": f})
+            continue
+        spec = dict(f)
+        if spec.get("form") == "custom":
+            w = np.asarray(spec["weight"], dtype=complex)
+            if w.shape != (6, 6):
+                raise InvalidInput(f"custom weight must be 6 x 6, got {w.shape}")
+            spec["weight"] = [[[float(z.real), float(z.imag)] for z in row] for row in w]
+            spec["conjugate"] = bool(spec.get("conjugate", True))
+        specs.append(spec)
+    return _dumps(specs)
 
 @dataclass(frozen=True, eq=False)
 class FieldIntegrals(_Record):
@@ -2717,6 +2721,27 @@ class ModalBasis(_Record):
         `InvalidInput`."""
         z = np.ascontiguousarray(z_m, dtype=float).ravel()
         return ModalProfile.from_dict(json.loads(self._solver().profile(int(mode), z.tolist())))
+
+    def field_integrals(
+        self,
+        first_mode: int,
+        second_mode: int | None = None,
+        forms: Sequence[str | Mapping[str, Any]] = ("cross",),
+    ) -> FieldIntegrals:
+        """Closed-form region integrals of two modes of this basis at its own
+        normalisation: unit unconjugated self-pairing, so "cross" sums to 1 W/m on
+        the diagonal and to 0 between distinct modes. Forms are as for
+        `GuidedBasis.field_integrals`.
+
+        Leaky modes (fields growing into an open exterior) and ill-conditioned
+        modes raise `InvalidInput`; a PML side raises `UnsupportedTermination`. For nearly degenerate
+        modes the integrals and sampled profiles agree only to about
+        6e-17 cm^-2 / split^2 in relative terms, split being the separation of
+        the closest propagation constants in cm^-1.
+        """
+        second = first_mode if second_mode is None else second_mode
+        text = self._solver().field_integrals(int(first_mode), int(second), _form_specs(forms))
+        return FieldIntegrals.from_dict(json.loads(text))
 
     def project_field(
         self,

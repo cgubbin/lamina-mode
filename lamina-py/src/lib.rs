@@ -262,6 +262,23 @@ impl NativeModalBasis {
         json(&record)
     }
 
+    /// Closed-form region integrals of serialised forms of two basis modes at
+    /// the basis's own normalisation, serialised.
+    fn field_integrals(
+        &self,
+        py: Python<'_>,
+        first_mode: usize,
+        second_mode: usize,
+        forms_json: &str,
+    ) -> PyResult<String> {
+        let record = py
+            .detach(|| {
+                integrals::modal_field_integrals(&self.solved, first_mode, second_mode, forms_json)
+            })
+            .map_err(raise)?;
+        json(&record)
+    }
+
     /// The local coupling of the basis along a parameter, serialised.
     #[pyo3(signature = (parameter_json, gap_rad_per_m=None))]
     fn local_coupling(

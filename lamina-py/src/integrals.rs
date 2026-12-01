@@ -49,12 +49,7 @@ fn unit_power_amplitude(solved: &Solved, index: usize) -> Result<Complex, Failur
     }
 }
 
-pub fn field_integrals(
-    solved: &Solved,
-    first: usize,
-    second: usize,
-    forms_json: &str,
-) -> Result<rec::FieldIntegrals, Failure> {
+fn parse(forms_json: &str) -> Result<(Vec<FieldFormSpec>, Vec<FieldForm>), Failure> {
     let specs: Vec<FieldFormSpec> =
         serde_json::from_str(forms_json).map_err(|e| Failure::Invalid(format!("forms: {e}")))?;
     if specs.is_empty() {
@@ -65,6 +60,83 @@ pub fn field_integrals(
         .enumerate()
         .map(|(i, s)| form(i, s))
         .collect::<Result<Vec<_>, _>>()?;
+    Ok((specs, forms))
+}
+
+fn failure(e: FieldIntegralError) -> Failure {
+    match e {
+        FieldIntegralError::InvalidWeight { .. }
+        | FieldIntegralError::IllConditioned
+        | FieldIntegralError::GrowingExterior { .. } => Failure::Invalid(e.to_string()),
+        FieldIntegralError::Pml(_) => Failure::Unsupported(e.to_string()),
+        other => Failure::Integration(format!("{other}: {other:?}")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    assumption: String,
+    input_hash: String,
+    first: usize,
+    second: usize,
+    specs: Vec<FieldFormSpec>,
+    result: lamina_mode::FieldIntegrals,
+) -> rec::FieldIntegrals {
+    rec::FieldIntegrals {
+        schema: rec::FIELD_INTEGRALS_SCHEMA.to_owned(),
+        schema_version: rec::SCHEMA_VERSION,
+        conventions: rec::Conventions::current(),
+        assumption,
+        input_hash,
+        first_mode_index: first,
+        second_mode_index: second,
+        forms: specs,
+        values: result
+            .values
+            .iter()
+            .map(|regions| regions.iter().copied().map(c2).collect())
+            .collect(),
+        boundaries_m: result.boundaries_m.iter().map(|z| z + 0.).collect(),
+    }
+}
+
+/// Two modes of a modal basis at the basis's own normalisation.
+pub fn modal_field_integrals(
+    solved: &crate::basis::SolvedBasis,
+    first: usize,
+    second: usize,
+    forms_json: &str,
+) -> Result<rec::FieldIntegrals, Failure> {
+    let (specs, forms) = parse(forms_json)?;
+    let mode = |i: usize| {
+        solved.basis.modes.get(i).ok_or_else(|| {
+            Failure::Invalid(format!(
+                "mode_index {i} is out of range for {} modes",
+                solved.basis.modes.len()
+            ))
+        })
+    };
+    let result = mode(first)?
+        .field_integrals_with(mode(second)?, &Scatter2::new(), &forms)
+        .map_err(failure)?;
+    Ok(record(
+        solved.record.assumption.clone(),
+        solved.record.input_hash.clone(),
+        first,
+        second,
+        specs,
+        result,
+    ))
+}
+
+/// Two unit-power modes of a guided basis.
+pub fn field_integrals(
+    solved: &Solved,
+    first: usize,
+    second: usize,
+    forms_json: &str,
+) -> Result<rec::FieldIntegrals, Failure> {
+    let (specs, forms) = parse(forms_json)?;
     let (a, b) = (point(solved, first)?, point(solved, second)?);
     let amplitudes = [
         unit_power_amplitude(solved, first)?,
@@ -75,25 +147,13 @@ pub fn field_integrals(
     } else {
         a.field_integrals_with(b, &Scatter2::new(), amplitudes, &forms)
     };
-    let result = result.map_err(|e| match e {
-        FieldIntegralError::InvalidWeight { .. } => Failure::Invalid(e.to_string()),
-        FieldIntegralError::Pml(_) => Failure::Unsupported(e.to_string()),
-        other => Failure::Integration(format!("{other}: {other:?}")),
-    })?;
-    Ok(rec::FieldIntegrals {
-        schema: rec::FIELD_INTEGRALS_SCHEMA.to_owned(),
-        schema_version: rec::SCHEMA_VERSION,
-        conventions: rec::Conventions::current(),
-        assumption: assumption(&solved.record.input.stack).to_owned(),
-        input_hash: solved.record.input_hash.clone(),
-        first_mode_index: first,
-        second_mode_index: second,
-        forms: specs,
-        values: result
-            .values
-            .iter()
-            .map(|regions| regions.iter().copied().map(c2).collect())
-            .collect(),
-        boundaries_m: result.boundaries_m.iter().map(|z| z + 0.).collect(),
-    })
+    let result = result.map_err(failure)?;
+    Ok(record(
+        assumption(&solved.record.input.stack).to_owned(),
+        solved.record.input_hash.clone(),
+        first,
+        second,
+        specs,
+        result,
+    ))
 }

@@ -589,3 +589,38 @@ fn an_open_side_facing_a_pml_counts_and_pairs() {
         );
     }
 }
+
+/// `mode-field-integrals` on an open-chart basis: guided members integrate to
+/// their unit unconjugated pairing; leaky members, whose exterior fields grow,
+/// are refused rather than given a divergent integral.
+#[test]
+fn basis_field_integrals_refuse_leaky_modes() {
+    let backend = Scatter2::new();
+    for pol in [TE, TM] {
+        let basis = complete(open(), pol, WINDOW);
+        let (mut guided, mut leaky) = (0, 0);
+        for mode in &basis.modes {
+            let result = mode.field_integrals_with(mode, &backend, &[FieldForm::Cross]);
+            match mode
+                .sheets
+                .iter()
+                .flatten()
+                .any(|s| *s == ExteriorSheet::Improper)
+            {
+                true => {
+                    leaky += 1;
+                    assert!(
+                        matches!(result, Err(FieldIntegralError::GrowingExterior { .. })),
+                        "{pol:?}: {result:?}"
+                    );
+                }
+                false => {
+                    guided += 1;
+                    let total: Complex = result.unwrap().values[0].iter().sum();
+                    assert!((total - Complex::ONE).norm() < 1e-9, "{pol:?}: {total}");
+                }
+            }
+        }
+        assert!(guided >= 2 && leaky >= 1, "{guided} {leaky}");
+    }
+}

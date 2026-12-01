@@ -85,3 +85,54 @@ def test_invalid_forms_raise(basis):
         basis.field_integrals(0, forms=({"form": "custom", "weight": bad},))
     with pytest.raises(lamina.InvalidInput):
         basis.field_integrals(0, forms=("not_a_form",))
+
+
+# Modal bases: integrals at the basis's own (unconjugated) normalisation.
+
+MB_WAVELENGTH = 1.0e-6
+MB_K0 = 2.0 * math.pi / MB_WAVELENGTH
+MB_A, MB_GAP = 0.35e-6, 0.45e-6
+
+
+@pytest.mark.parametrize("polarisation", ["TE", "TM"])
+def test_modal_basis_cross_is_the_identity(polarisation):
+    walled = lamina.Stack(
+        2.25,
+        [(4.0, 2 * MB_A)],
+        2.25,
+        lamina.Wall("pec", -MB_GAP),
+        lamina.Wall("pec", 2 * MB_A + MB_GAP),
+    )
+    window = lamina.BetaWindow.forward(2.1 * MB_K0, 3.0 * MB_K0, 0.05 * MB_K0)
+    b = lamina.modal_basis(walled, MB_WAVELENGTH, polarisation, window)
+    n = min(len(b.modes), 4)
+    assert n >= 2
+    for i in range(n):
+        for j in range(n):
+            r = b.field_integrals(i, j)
+            assert r.values.shape == (1, 3)
+            expected = 1.0 if i == j else 0.0
+            assert abs(r.values[0].sum() - expected) < 1e-9, (i, j)
+
+
+def test_modal_basis_refuses_leaky_modes_and_pml_sides():
+    open_slab = lamina.Stack(2.25, [(4.0, 2 * MB_A)], 2.25)
+    b = lamina.modal_basis(open_slab, MB_WAVELENGTH, "TE", lamina.ChartWindow((-3.0, 0.35), (-2.9, 0.4)))
+    leaky = [m.index for m in b.modes if "improper" in m.sheet]
+    guided = [m.index for m in b.modes if "improper" not in m.sheet]
+    assert leaky and guided
+    assert abs(b.field_integrals(guided[0]).values[0].sum() - 1.0) < 1e-9
+    with pytest.raises(lamina.InvalidInput, match="decay"):
+        b.field_integrals(leaky[0])
+
+    pml = lamina.Stack(
+        2.25,
+        [(4.0, 2 * MB_A)],
+        2.25,
+        lamina.Pml(-0.1e-6, 0.75e-6, 2.0, 1 + 3j, "pec"),
+        lamina.Pml(2 * MB_A + 0.1e-6, 0.75e-6, 2.0, 1 + 3j, "pec"),
+    )
+    window = lamina.BetaWindow((1.0 * MB_K0, 2.03 * MB_K0), (-0.031 * MB_K0, 1.0 * MB_K0))
+    p = lamina.modal_basis(pml, MB_WAVELENGTH, "TE", window)
+    with pytest.raises(lamina.UnsupportedTermination):
+        p.field_integrals(0)

@@ -70,6 +70,10 @@ pub enum FieldIntegralError {
     Ineligible,
     #[error("the two modes are not on the same stack at the same frequency")]
     Incompatible,
+    #[error("the fields of a mode do not decay into the open {side:?} exterior")]
+    GrowingExterior { side: lamina_core::StackSide },
+    #[error("the basis mode is ill-conditioned and has no normalised fields")]
+    IllConditioned,
     #[error("constitutive tensors unavailable in region {region:?}")]
     Material { region: lamina_core::StackRegion },
     #[error(transparent)]
@@ -115,7 +119,25 @@ impl ModePoint {
         if !close(sa.k0, sb.k0) || thickness(stack) != thickness(other_stack) {
             return Err(Incompatible);
         }
-        crate::problem::walls(stack).map_err(|side| PmlIntegral { side })?;
+        let walls = crate::problem::walls(stack).map_err(|side| PmlIntegral { side })?;
+        // Exterior integrals exist only for fields decaying away from the
+        // stack on its open sides (not for leaky modes).
+        for (index, side) in [lamina_core::StackSide::Left, lamina_core::StackSide::Right]
+            .into_iter()
+            .enumerate()
+        {
+            if walls[index].is_some() {
+                continue;
+            }
+            for s in [sa, sb] {
+                let scalar = s.exteriors()[index].into_iter();
+                let pair = s.pairs[index].into_iter().flatten();
+                let decaying = |kappa: Complex| kappa.im > 1e-9 * s.k0.norm();
+                if !scalar.chain(pair).all(decaying) {
+                    return Err(GrowingExterior { side });
+                }
+            }
+        }
 
         let regions: Vec<_> = material::regions(stack).collect();
         let at = Complex::new(sa.k0.re, sa.k0.im);
@@ -186,5 +208,70 @@ impl ModePoint {
             values,
             boundaries_m,
         })
+    }
+}
+
+impl FieldForm {
+    /// Whether the first operand is conjugated.
+    fn hermitian(&self) -> bool {
+        match self {
+            Self::PowerFlux | Self::ElectricEnergy | Self::MagneticEnergy => true,
+            Self::Cross => false,
+            Self::Custom { conjugate, .. } => *conjugate,
+        }
+    }
+}
+
+impl BasisMode {
+    /// Region-resolved closed-form integrals of `forms` of this normalised
+    /// basis mode (`a`) and `other` (`b`), at the basis's own normalisation:
+    /// unit unconjugated self-pairing, so [`FieldForm::Cross`] is 1 W/m on
+    /// the diagonal and vanishes between distinct modes. A mode replaced by
+    /// its near-degenerate group's Löwdin combination is integrated as that
+    /// combination. Leaky modes (growing exteriors) and PML sides are
+    /// refused.
+    pub fn field_integrals_with<B: ModalDerivativeBackend>(
+        &self,
+        other: &BasisMode,
+        backend: &B,
+        forms: &[FieldForm],
+    ) -> Result<FieldIntegrals, FieldIntegralError> {
+        let (ta, tb) = (self.terms(), other.terms());
+        if ta.is_empty() || tb.is_empty() {
+            return Err(FieldIntegralError::IllConditioned);
+        }
+        let mut total: Option<FieldIntegrals> = None;
+        for (pa, ca) in ta {
+            for (pb, cb) in tb {
+                let part = pa.field_integrals_with(pb, backend, [Complex::ONE; 2], forms)?;
+                match &mut total {
+                    None => {
+                        let mut first = part;
+                        for (form, regions) in forms.iter().zip(&mut first.values) {
+                            let w = if form.hermitian() {
+                                ca.conj() * cb
+                            } else {
+                                ca * cb
+                            };
+                            regions.iter_mut().for_each(|v| *v *= w);
+                        }
+                        total = Some(first);
+                    }
+                    Some(sum) => {
+                        for ((form, acc), add) in
+                            forms.iter().zip(&mut sum.values).zip(&part.values)
+                        {
+                            let w = if form.hermitian() {
+                                ca.conj() * cb
+                            } else {
+                                ca * cb
+                            };
+                            acc.iter_mut().zip(add).for_each(|(a, v)| *a += w * v);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(total.expect("non-empty terms"))
     }
 }
