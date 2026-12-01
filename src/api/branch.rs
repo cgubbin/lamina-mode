@@ -325,12 +325,14 @@ impl ModePoint {
         let slope = self.slope(backend.clone(), control, &s)?;
         let prediction = self.physical_coordinate() + slope * (target - control_value(self));
         let mut radius = radius;
-        // N4: frequency stations stay clear of declared exclusions in k0.
+        // N4: frequency stations stay clear of declared exclusions in k0,
+        // whether declared directly or cut as holes from a tiled box.
         if !spatial
             && let Some(frequency) = self.provenance().frequency()
             && let Some((distance, reason)) = frequency
                 .exclusions
                 .iter()
+                .chain(&frequency.holes)
                 .map(|e| {
                     (
                         distance_to(prediction, e.region.bounds()),
@@ -461,7 +463,9 @@ impl ModePoint {
                 .map(|f| FrequencyStation {
                     continuation: f.continuation,
                     exterior_assumption: f.exterior_assumption,
-                    exclusions: f.exclusions.clone(),
+                    // Holes cut from the source box stay declared along the
+                    // trace, so later stations keep clear of them (N4).
+                    exclusions: f.exclusions.iter().chain(&f.holes).cloned().collect(),
                 })
                 .or(frequency.cloned())
                 .ok_or(BranchFailure::InvalidRequest)?;
