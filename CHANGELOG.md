@@ -1,9 +1,20 @@
 # Changelog
 
-The lamina crates (lamina-units, lamina-core, lamina-materials, lamina-mode) are
-released in step until 1.0. Each entry names any shared convention it changes.
+The Lamina crates use independent package versions. Compatibility is validated
+for an explicit source/artifact tuple; it does not require equal version numbers.
+Each entry names any shared convention it changes.
 
-## Unreleased
+## 0.2.2 (2026-11-30)
+
+- Correct the Rust minimum to 1.94: the retained quad-rs 0.4.0 dependency
+  relies on the relaxed BinaryHeap::default bounds; trellis-runner also fails
+  to compile on 1.85. No numerical implementation changes.
+- Require core 0.2.2 for the accepted checked-scattering regression APIs.
+- Pin release/wheel source inputs and preserve build evidence.
+
+- Restore the historical Bragg defect pole-tuning example and its independently checked direct-transmission comparison on the current supported API.
+
+- Correct modal-basis documentation to schema version 2 and distinguish finite-window discovery from field-space completeness. Expand the Python introduction to the implemented eligible modal and pairing surfaces. No records, hashes or APIs change.
 
 ## 0.2.1 (2026-11-27)
 

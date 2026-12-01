@@ -16,15 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          sparse-checkout: lamina-py/pyproject.toml
-          sparse-checkout-cone-mode: false
-      - run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("lamina-py/pyproject.toml", "rb"))["project"]["version"])')
-          if [ "$GITHUB_REF_NAME" != "lamina-py-v$version" ]; then
-            echo "tag $GITHUB_REF_NAME does not match lamina-py $version" >&2
-            exit 1
-          fi
+          python-version: "3.12"
+      - run: python3 .scripts/release_metadata.py tag --channel python --tag "$GITHUB_REF_NAME"
 
   wheel:
     needs: check-version

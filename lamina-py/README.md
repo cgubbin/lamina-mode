@@ -1,8 +1,11 @@
 # lamina-py
 
-Python bindings over the lamina-mode guided basis: enumerate the guided modes
-of a planar multilayer, sample their unit-power fields and evaluate their local
-derivatives, with numpy arrays and typed results that keep their evidence.
+Python bindings for planar modal discovery, fields, local sensitivities, pairing,
+projection and coupling, with NumPy arrays and typed numerical evidence. Guided
+and hybrid discovery and TE/TM modal bases have distinct material and boundary
+eligibility. A reconciled count establishes discovery within the declared window;
+it does not establish field-space completeness or basis convergence. The examples
+below describe the supported combinations and their normalisation conventions.
 
 ```python
 import numpy as np

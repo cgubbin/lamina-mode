@@ -82,10 +82,10 @@ fn entry(row: usize, column: usize) -> HybridPerturbation {
 fn sum(a: &HybridPerturbation, b: &HybridPerturbation) -> HybridPerturbation {
     let mut out = a.clone();
     for (region, rates) in out.tensor_rates.iter_mut().enumerate() {
-        for f in 0..2 {
-            for i in 0..3 {
-                for j in 0..3 {
-                    rates[f][i][j] += b.tensor_rates[region][f][i][j];
+        for (f, tensor) in rates.iter_mut().enumerate() {
+            for (i, row) in tensor.iter_mut().enumerate() {
+                for (j, entry) in row.iter_mut().enumerate() {
+                    *entry += b.tensor_rates[region][f][i][j];
                 }
             }
         }
