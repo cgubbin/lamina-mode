@@ -668,7 +668,7 @@ impl<M: Clone, S: ModeDeterminantSolver<J> + Clone> ModalProblem<M, S> {
             .map_err(|e| BranchFailure::Correction(e.to_string()))?;
         Ok((
             (**root).clone(),
-            orchestration::BranchSignature::of(&point),
+            orchestration::BranchSignature::of(&point, domain.provenance.context.channel()),
             enclosure,
         ))
     }

@@ -561,7 +561,13 @@ where
                         ChartDispersionError::Chart(e),
                     )))
                 })?;
-            from_signature(BranchSignature::of(&point), root.provenance(), config).map_err(Input)
+            let channel = root.provenance().context.channel();
+            from_signature(
+                BranchSignature::of(&point, channel),
+                root.provenance(),
+                config,
+            )
+            .map_err(Input)
         })();
         PointDescription {
             root,
