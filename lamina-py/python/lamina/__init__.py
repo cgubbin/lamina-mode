@@ -1257,11 +1257,37 @@ class GuidedBasis(_Record):
             object.__setattr__(self, "_native", native)
         return native
 
-    def sample_fields(self, mode_index: int, z_m: Sequence[float] | np.ndarray) -> GuidedProfile:
-        """Unit-power E and H of one mode at positions z (m) through the stack."""
-        z = np.ascontiguousarray(z_m, dtype=float).ravel()
-        text = self._solver().sample_fields(int(mode_index), z.tolist())
+    def sample_fields(
+        self, mode_index: int, z_m: Sequence[float] | np.ndarray, side: str = "+z"
+    ) -> GuidedProfile:
+        """Unit-power E and H of one mode at positions z (m) through the stack.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        z = _positions(z_m)
+        text = self._solver().sample_fields(int(mode_index), z.tolist(), side)
         return GuidedProfile.from_dict(json.loads(text))
+
+    def field_arrays(
+        self,
+        z_m: Sequence[float] | np.ndarray,
+        modes: Sequence[int] | None = None,
+        side: str = "+z",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Unit-power E (V/m) and H (A/m) of `modes` (default: all) at positions
+        z (m), as complex128 arrays of shape (n_modes, n_points, 3), identical to
+        `sample_fields` mode by mode. No JSON crosses the boundary, and the
+        interpreter lock is released while fields are evaluated.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
 
     def local_derivatives(
         self, mode_index: int, thickness_layers: Sequence[int] = ()
@@ -1441,6 +1467,7 @@ class GuidedProfile(_Record):
     magnetic_a_per_m: np.ndarray
     normalisation: PowerNormalisation
     relative_boundary_defect: float | None
+    interface_side: str = "+z"
     _kind = "guided_profile"
 
     def to_dict(self) -> dict[str, Any]:
@@ -1459,6 +1486,7 @@ class GuidedProfile(_Record):
             "magnetic_imag": h.imag.tolist(),
             "normalisation": self.normalisation.to_dict(),
             "relative_boundary_defect": self.relative_boundary_defect,
+            **({"interface_side": "-z"} if self.interface_side == "-z" else {}),
         }
 
     @classmethod
@@ -1473,6 +1501,7 @@ class GuidedProfile(_Record):
             _components(d["magnetic_real"], d["magnetic_imag"]),
             PowerNormalisation.from_dict(d["normalisation"]),
             d["relative_boundary_defect"],
+            d.get("interface_side", "+z"),
         )
 
 
@@ -1849,6 +1878,25 @@ class GroupIndex(_Record):
 def _origins(origins_m: tuple[float, float]) -> list[float]:
     first, second = origins_m
     return [float(first), float(second)]
+
+
+def _positions(z_m: Sequence[float] | np.ndarray) -> np.ndarray:
+    """One-dimensional finite float64 positions."""
+    z = np.asarray(z_m, dtype=float)
+    if z.ndim != 1:
+        raise InvalidInput(f"z_m must be one-dimensional, got shape {z.shape}")
+    if not np.all(np.isfinite(z)):
+        raise InvalidInput("z_m must be finite")
+    return np.ascontiguousarray(z)
+
+
+def _field_arrays(native: Any, z_m: Any, modes: Sequence[Any], side: str) -> tuple[np.ndarray, np.ndarray]:
+    z = _positions(z_m)
+    indices = [int(getattr(m, "index", m)) for m in modes]
+    e, h = native.field_arrays(indices, z.astype("<f8").tobytes(), side)
+    shape = (len(indices), len(z), 3)
+    out = tuple(np.frombuffer(b, dtype="<c16").reshape(shape) for b in (e, h))
+    return out[0], out[1]
 
 
 def _form_specs(forms: Sequence[str | Mapping[str, Any]]) -> str:
@@ -2715,12 +2763,37 @@ class ModalBasis(_Record):
             object.__setattr__(self, "_native", native)
         return native
 
-    def profile(self, mode: int, z_m: Sequence[float] | np.ndarray) -> ModalProfile:
+    def profile(
+        self, mode: int, z_m: Sequence[float] | np.ndarray, side: str = "+z"
+    ) -> ModalProfile:
         """Normalised E and H of one mode at positions z (m), with each sample's
         region. A position beyond a wall, or an ill-conditioned mode, raises
-        `InvalidInput`."""
-        z = np.ascontiguousarray(z_m, dtype=float).ravel()
-        return ModalProfile.from_dict(json.loads(self._solver().profile(int(mode), z.tolist())))
+        `InvalidInput`.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        z = _positions(z_m)
+        return ModalProfile.from_dict(json.loads(self._solver().profile(int(mode), z.tolist(), side)))
+
+    def field_arrays(
+        self,
+        z_m: Sequence[float] | np.ndarray,
+        modes: Sequence[int] | None = None,
+        side: str = "+z",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Normalised E (V/m) and H (A/m) of `modes` (default: all) at positions
+        z (m), as complex128 arrays of shape (n_modes, n_points, 3), identical to
+        `profile` mode by mode, with the interpreter lock released.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
 
     def field_integrals(
         self,
@@ -2861,6 +2934,7 @@ class ModalProfile(_Record):
     stretched_z_m: np.ndarray | None = None
     stretch: np.ndarray | None = None
     pml_fields: str | None = None
+    interface_side: str = "+z"
     _kind = "modal_profile"
 
     def to_dict(self) -> dict[str, Any]:
@@ -2890,6 +2964,7 @@ class ModalProfile(_Record):
                     }
                 }
             ),
+            **({"interface_side": "-z"} if self.interface_side == "-z" else {}),
         }
 
     @classmethod
@@ -2908,6 +2983,7 @@ class ModalProfile(_Record):
             None if pml is None else _pml_array(pml["stretched_z_m"]),
             None if pml is None else _pml_array(pml["stretch"]),
             None if pml is None else pml["fields"],
+            d.get("interface_side", "+z"),
         )
 
 

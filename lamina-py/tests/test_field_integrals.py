@@ -54,15 +54,13 @@ def test_custom_weight_matches_sampled_quadrature(basis):
     n = mode.n_eff.real
     edges = [0.0, 0.22e-6, 0.37e-6]
     reach = [20.0 / (k0 * math.sqrt(n * n - eps)) for eps in (LEFT, RIGHT)]
-    # Interface end points are pulled 1e-16 m inside the region: a
-    # one-ulp nudge in metres does not survive the solver's unit conversion,
-    # and E_z (TM) jumps across the interface.
+    # Each region's end points are its one-sided limits: the start from +z,
+    # the end from -z (E_z jumps across interfaces in TM).
     spans = [(-reach[0], 0.0), (0.0, edges[1]), (edges[1], edges[2]), (edges[2], edges[2] + reach[1])]
-    inset = [(0.0, 1.0), (1.0, 1.0), (1.0, 1.0), (1.0, 0.0)]
-    for region, ((a, b), (ia, ib)) in enumerate(zip(spans, inset)):
-        a, b = a + ia * 1e-16, b - ib * 1e-16
+    for region, (a, b) in enumerate(spans):
         z = np.linspace(a, b, 20_001)
-        e = basis.sample_fields(mode.index, z).electric_v_per_m
+        e = basis.sample_fields(mode.index, z).electric_v_per_m.copy()
+        e[-1] = basis.sample_fields(mode.index, [b], side="-z").electric_v_per_m[0]
         density = np.sum(np.abs(e) ** 2, axis=1)
         h = (b - a) / (len(z) - 1)
         simpson = h / 3 * (density[0] + 4 * density[1:-1:2].sum() + 2 * density[2:-1:2].sum() + density[-1])

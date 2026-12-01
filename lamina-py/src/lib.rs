@@ -7,6 +7,7 @@
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 mod basis;
 mod integrals;
@@ -84,6 +85,19 @@ fn json<R: rec::Record>(record: &R) -> PyResult<String> {
     rec::to_canonical(record).map_err(SchemaError::new_err)
 }
 
+/// Positions in metres from little-endian float64 bytes.
+fn positions(bytes: &[u8]) -> PyResult<Vec<f64>> {
+    if !bytes.len().is_multiple_of(8) {
+        return Err(InvalidInput::new_err("z must be float64"));
+    }
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
+        .collect())
+}
+
 fn parameter(json: &str) -> PyResult<rec::Parameter> {
     serde_json::from_str(json).map_err(|e| InvalidInput::new_err(format!("parameter: {e}")))
 }
@@ -102,11 +116,39 @@ impl NativeBasis {
     }
 
     /// Unit-power fields of one mode at the given z positions (m), serialised.
-    fn sample_fields(&self, py: Python<'_>, mode_index: usize, z_m: Vec<f64>) -> PyResult<String> {
+    /// A sample on an interface takes the limit from `side` ("+z" or "-z").
+    #[pyo3(signature = (mode_index, z_m, side="+z"))]
+    fn sample_fields(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        z_m: Vec<f64>,
+        side: &str,
+    ) -> PyResult<String> {
+        let side = solve::Side::parse(side).map_err(raise)?;
         let record = py
-            .detach(|| solve::profile(&self.solved, mode_index, &z_m))
+            .detach(|| solve::profile(&self.solved, mode_index, &z_m, side))
             .map_err(raise)?;
         json(&record)
+    }
+
+    /// Unit-power E (V/m) and H (A/m) of `modes` at z (little-endian float64
+    /// bytes, m), as two little-endian complex128 buffers of shape
+    /// (modes, samples, 3).
+    #[pyo3(signature = (modes, z_bytes, side="+z"))]
+    fn field_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        modes: Vec<usize>,
+        z_bytes: &[u8],
+        side: &str,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let side = solve::Side::parse(side).map_err(raise)?;
+        let z_m = positions(z_bytes)?;
+        let (e, h) = py
+            .detach(|| solve::field_arrays(&self.solved, &modes, &z_m, side))
+            .map_err(raise)?;
+        Ok((PyBytes::new(py, &e), PyBytes::new(py, &h)))
     }
 
     /// Total sensitivity of one mode to a serialised parameter: dβ/dp, unit-power
@@ -255,11 +297,38 @@ impl NativeModalBasis {
     }
 
     /// Normalised fields of one mode at the given z positions (m), serialised.
-    fn profile(&self, py: Python<'_>, mode_index: usize, z_m: Vec<f64>) -> PyResult<String> {
+    /// A sample on an interface takes the limit from `side` ("+z" or "-z").
+    #[pyo3(signature = (mode_index, z_m, side="+z"))]
+    fn profile(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        z_m: Vec<f64>,
+        side: &str,
+    ) -> PyResult<String> {
+        let side = solve::Side::parse(side).map_err(raise)?;
         let record = py
-            .detach(|| basis::profile(&self.solved, mode_index, &z_m))
+            .detach(|| basis::profile(&self.solved, mode_index, &z_m, side))
             .map_err(raise)?;
         json(&record)
+    }
+
+    /// Normalised E (V/m) and H (A/m) of `modes` at z, as for
+    /// `NativeBasis.field_arrays`.
+    #[pyo3(signature = (modes, z_bytes, side="+z"))]
+    fn field_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        modes: Vec<usize>,
+        z_bytes: &[u8],
+        side: &str,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let side = solve::Side::parse(side).map_err(raise)?;
+        let z_m = positions(z_bytes)?;
+        let (e, h) = py
+            .detach(|| basis::field_arrays(&self.solved, &modes, &z_m, side))
+            .map_err(raise)?;
+        Ok((PyBytes::new(py, &e), PyBytes::new(py, &h)))
     }
 
     /// Closed-form region integrals of serialised forms of two basis modes at

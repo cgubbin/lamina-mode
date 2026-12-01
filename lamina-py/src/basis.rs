@@ -1,6 +1,8 @@
 //! Complete modal bases in a β window and their pairings, in SI.
 use crate::records::{self as rec, Rect2};
-use crate::solve::{Failure, M_PER_CM, Z0_OHM, assumption, c2, finite_positive, normalise_stack};
+use crate::solve::{
+    Failure, M_PER_CM, Side, Z0_OHM, assumption, c2, finite_positive, normalise_stack,
+};
 use lamina_mode::core::Scatter2;
 use lamina_mode::units::Length;
 use lamina_mode::{
@@ -270,6 +272,7 @@ pub fn profile(
     solved: &SolvedBasis,
     mode_index: usize,
     z_m: &[f64],
+    side: Side,
 ) -> Result<rec::ModalProfile, Failure> {
     let mode = solved.basis.modes.get(mode_index).ok_or_else(|| {
         Failure::Invalid(format!(
@@ -278,7 +281,7 @@ pub fn profile(
         ))
     })?;
     let spec = &solved.record.input.stack;
-    let sampling = crate::solve::sampling(spec, z_m)?;
+    let sampling = crate::solve::sampling_sided(spec, z_m, side)?;
     let fields = mode
         .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
         .map_err(|e| match e {
@@ -296,9 +299,11 @@ pub fn profile(
     // Each sample's region, and inside a PML its stretched coordinate z̃ and
     // stretch s(ζ) = 1 + c (ζ/d)^m at the outward depth ζ from the start.
     let sample = |z: f64| {
-        let (termination, outward) = if z < 0. {
+        // On an interface, the region on the requested side.
+        let minus = side == Side::Minus;
+        let (termination, outward) = if z < 0. || (minus && z == 0.) {
             (&spec.left_termination, -1.)
-        } else if z >= length {
+        } else if z > length || (!minus && z == length) {
             (&spec.right_termination, 1.)
         } else {
             return ("layer", None);
@@ -358,7 +363,51 @@ pub fn profile(
         magnetic_real: part(3..6, 1. / Z0_OHM, false),
         magnetic_imag: part(3..6, 1. / Z0_OHM, true),
         pml,
+        interface_side: (side == Side::Minus).then(|| "-z".to_owned()),
     })
+}
+
+/// Normalised E (V/m) and H (A/m) of `modes` at `z_m`, as little-endian
+/// complex128 bytes of shape (modes, samples, 3) each.
+pub fn field_arrays(
+    solved: &SolvedBasis,
+    modes: &[usize],
+    z_m: &[f64],
+    side: Side,
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let sampling = crate::solve::sampling_sided(&solved.record.input.stack, z_m, side)?;
+    let capacity = modes.len() * z_m.len() * 3 * 16;
+    let (mut e, mut h) = (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
+    for &index in modes {
+        let mode = solved.basis.modes.get(index).ok_or_else(|| {
+            Failure::Invalid(format!(
+                "mode_index {index} is out of range for {} modes",
+                solved.basis.modes.len()
+            ))
+        })?;
+        let fields = mode
+            .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
+            .map_err(|e| match e {
+                BasisFieldError::IllConditioned => {
+                    Failure::Invalid(format!("mode {index} is ill-conditioned: {e}"))
+                }
+                BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
+            })?;
+        if fields.len() != z_m.len() {
+            return Err(Failure::Fields(
+                "sample count changed during recovery".into(),
+            ));
+        }
+        for s in &fields {
+            for (c, value) in s.iter().enumerate() {
+                let scale = if c < 3 { 1. } else { 1. / Z0_OHM };
+                let out = if c < 3 { &mut e } else { &mut h };
+                out.extend_from_slice(&(value.re * scale).to_le_bytes());
+                out.extend_from_slice(&(value.im * scale).to_le_bytes());
+            }
+        }
+    }
+    Ok((e, h))
 }
 
 fn pairing_failure(e: PairingError) -> Failure {

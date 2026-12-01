@@ -766,15 +766,48 @@ pub fn enumerate(input: rec::GuidedInput) -> Result<Solved, Failure> {
     Ok(Solved { record, basis })
 }
 
-/// Map z positions (m) to core sampling regions. Consecutive samples in the
-/// same region share one request; request order is preserved. A sample on
-/// an interface belongs to the region on its +z side.
-pub(crate) fn sampling(spec: &rec::Stack, z_m: &[f64]) -> Result<FieldSampling<f64>, Failure> {
-    let mut interfaces_cm = vec![0.];
-    for layer in &spec.layers {
-        interfaces_cm.push(interfaces_cm.last().unwrap() + layer.thickness_m / M_PER_CM);
+/// Which one-sided limit a sample exactly on an interface takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The region on the interface's +z side (the default).
+    Plus,
+    /// The region on its -z side.
+    Minus,
+}
+
+impl Side {
+    pub fn parse(side: &str) -> Result<Self, Failure> {
+        match side {
+            "+z" => Ok(Self::Plus),
+            "-z" => Ok(Self::Minus),
+            other => Err(Failure::Invalid(format!(
+                "side must be \"+z\" or \"-z\", got {other:?}"
+            ))),
+        }
     }
-    let total = *interfaces_cm.last().unwrap();
+}
+
+/// Map z positions (m) to core sampling regions on the +z side of any
+/// interface they fall on. See [`sampling_sided`].
+pub(crate) fn sampling(spec: &rec::Stack, z_m: &[f64]) -> Result<FieldSampling<f64>, Failure> {
+    sampling_sided(spec, z_m, Side::Plus)
+}
+
+/// Map z positions (m) to core sampling regions. Consecutive samples in the
+/// same region share one request; request order is preserved. Positions are
+/// classified against the interfaces in metres, the caller's units, so a
+/// position equal to an interface is on it and one ulp away is not; a sample
+/// on an interface belongs to the region on its `side`.
+pub(crate) fn sampling_sided(
+    spec: &rec::Stack,
+    z_m: &[f64],
+    side: Side,
+) -> Result<FieldSampling<f64>, Failure> {
+    let mut interfaces_m = vec![0.];
+    for layer in &spec.layers {
+        interfaces_m.push(interfaces_m.last().unwrap() + layer.thickness_m);
+    }
+    let total_m = *interfaces_m.last().unwrap();
     // Samples reach a right wall, or a right PML's backing wall.
     let right_gap = terminations(spec)[1].map(|(termination, gap)| match termination {
         Termination::Pml(pml) => gap + pml.thickness().as_centimetres(),
@@ -820,19 +853,29 @@ pub(crate) fn sampling(spec: &rec::Stack, z_m: &[f64]) -> Result<FieldSampling<f
                 )));
             }
         }
-        let z_cm = z / M_PER_CM;
-        let (region, offset) = if z_cm < 0. {
-            (Region::Left, -z_cm)
-        } else if z_cm >= total {
-            // Up to the right wall, whose gap was formed in metres.
-            let offset = z_cm - total;
-            (
-                Region::Right,
-                right_gap.map_or(offset, |gap| offset.min(gap)),
-            )
-        } else {
-            let i = interfaces_cm.partition_point(|&x| x <= z_cm) - 1;
-            (Region::Layer(i), z_cm - interfaces_cm[i])
+        // Offsets are formed in metres from the bounding interface, then
+        // converted, so a sample on an interface is at offset exactly zero.
+        let on = interfaces_m.iter().position(|&x| x == z);
+        let (region, offset) = match (on, side) {
+            // -z limit at an interface: the end of the region below it.
+            (Some(0), Side::Minus) => (Region::Left, 0.),
+            (Some(k), Side::Minus) => (
+                Region::Layer(k - 1),
+                spec.layers[k - 1].thickness_m / M_PER_CM,
+            ),
+            _ if z < 0. => (Region::Left, -z / M_PER_CM),
+            _ if z >= total_m => {
+                // Up to the right wall, whose gap was formed in metres.
+                let offset = (z - total_m) / M_PER_CM;
+                (
+                    Region::Right,
+                    right_gap.map_or(offset, |gap| offset.min(gap)),
+                )
+            }
+            _ => {
+                let i = interfaces_m.partition_point(|&x| x <= z) - 1;
+                (Region::Layer(i), (z - interfaces_m[i]) / M_PER_CM)
+            }
         };
         match runs.last_mut() {
             Some((r, offsets)) if *r == region => offsets.push(offset),
@@ -875,16 +918,25 @@ pub(crate) fn scalar_only(solved: &Solved, what: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-pub fn profile(
+/// Unit-power fields of one mode at `sampling` (`count` samples), with their
+/// normalisation and, for TE or TM, the relative boundary defect.
+pub(crate) fn unit_power_fields(
     solved: &Solved,
     mode_index: usize,
-    z_m: &[f64],
-) -> Result<rec::GuidedProfile, Failure> {
+    sampling: &FieldSampling<f64>,
+    count: usize,
+) -> Result<
+    (
+        lamina_mode::core::OwnedModeFields,
+        rec::PowerNormalisation,
+        Option<f64>,
+    ),
+    Failure,
+> {
     let point = point(solved, mode_index)?;
-    let sampling = sampling(&solved.record.input.stack, z_m)?;
-    let (fields, normalisation, defect) = if solved.coupled() {
+    Ok(if solved.coupled() {
         let profile = point
-            .hybrid_power_profile_with(&Scatter4::new(), &sampling)
+            .hybrid_power_profile_with(&Scatter4::new(), sampling)
             .map_err(|e| Failure::Fields(format!("{e}: {e:?}")))?;
         let normalisation = rec::PowerNormalisation {
             signed_power_w_per_m: profile.signed_power_w_per_m,
@@ -904,7 +956,7 @@ pub fn profile(
         let profile = point
             .guided_power_profile_with(
                 Scatter2::new(),
-                &sampling,
+                sampling,
                 recovery_settings(&solved.record.input.request),
             )
             .map_err(|e| Failure::Fields(format!("{e}: {e:?}")))?;
@@ -920,7 +972,7 @@ pub fn profile(
             },
             _ => return Err(Failure::Fields("profile is not power normalised".into())),
         };
-        if profile.depths_cm.len() != z_m.len() {
+        if profile.depths_cm.len() != count {
             return Err(Failure::Fields(
                 "sample count changed during recovery".into(),
             ));
@@ -930,7 +982,18 @@ pub fn profile(
             normalisation,
             Some(profile.relative_boundary_defect),
         )
-    };
+    })
+}
+
+pub fn profile(
+    solved: &Solved,
+    mode_index: usize,
+    z_m: &[f64],
+    side: Side,
+) -> Result<rec::GuidedProfile, Failure> {
+    let sampling = sampling_sided(&solved.record.input.stack, z_m, side)?;
+    let (fields, normalisation, defect) =
+        unit_power_fields(solved, mode_index, &sampling, z_m.len())?;
     let fields = fields.quantity();
     if fields.electric().x().len() != z_m.len() {
         return Err(Failure::Fields(
@@ -965,7 +1028,42 @@ pub fn profile(
         magnetic_imag,
         normalisation,
         relative_boundary_defect: defect,
+        interface_side: (side == Side::Minus).then(|| "-z".to_owned()),
     })
+}
+
+/// Unit-power E (V/m) and H (A/m) of `modes` at `z_m`, as little-endian
+/// complex128 bytes of shape (modes, samples, 3) each.
+pub fn field_arrays(
+    solved: &Solved,
+    modes: &[usize],
+    z_m: &[f64],
+    side: Side,
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let sampling = sampling_sided(&solved.record.input.stack, z_m, side)?;
+    let capacity = modes.len() * z_m.len() * 3 * 16;
+    let (mut e, mut h) = (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
+    for &mode in modes {
+        let (fields, _, _) = unit_power_fields(solved, mode, &sampling, z_m.len())?;
+        let q = fields.quantity();
+        if q.electric().x().len() != z_m.len() {
+            return Err(Failure::Fields(
+                "sample count changed during recovery".into(),
+            ));
+        }
+        for (v, scale, out) in [
+            (q.electric(), 1., &mut e),
+            (q.magnetic(), 1. / Z0_OHM, &mut h),
+        ] {
+            for i in 0..z_m.len() {
+                for c in [v.x()[i], v.y()[i], v.z()[i]] {
+                    out.extend_from_slice(&(c.re * scale).to_le_bytes());
+                    out.extend_from_slice(&(c.im * scale).to_le_bytes());
+                }
+            }
+        }
+    }
+    Ok((e, h))
 }
 
 pub fn derivatives(

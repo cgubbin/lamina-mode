@@ -515,6 +515,10 @@ pub struct GuidedProfile {
     pub normalisation: PowerNormalisation,
     /// Null for modes solved on the coupled channel.
     pub relative_boundary_defect: Option<f64>,
+    /// "-z" when samples on an interface took the limit from -z; omitted
+    /// for the default +z, so other profiles keep their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_side: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -990,6 +994,10 @@ pub struct ModalProfile {
     /// there; omitted otherwise, so other profiles keep their form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pml: Option<PmlSamples>,
+    /// "-z" when samples on an interface took the limit from -z; omitted
+    /// for the default +z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_side: Option<String>,
 }
 
 /// The fixed statement of what a profile's fields are inside a PML.
