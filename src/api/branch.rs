@@ -105,6 +105,23 @@ impl BranchTrace {
     }
 }
 
+/// The two members of an isotropic exterior's pair: equal up to round-off.
+pub(super) fn same_wave(p: &[Complex; 2]) -> bool {
+    (p[0] - p[1]).norm() <= 1e-12 * p[0].norm().max(p[1].norm())
+}
+
+/// The open exteriors' κ: the scalar of a TE or TM point, or the shared member
+/// of an isotropic exterior's pair on the coupled channel.
+fn isotropic_exteriors(signature: &BranchSignature) -> Option<[Complex; 2]> {
+    let side = |scalar: Option<Complex>, pair: Option<[Complex; 2]>| {
+        scalar.or(pair.filter(same_wave).map(|p| p[0]))
+    };
+    Some([
+        side(signature.left, signature.pairs[0])?,
+        side(signature.right, signature.pairs[1])?,
+    ])
+}
+
 /// Distance from `z` to the rectangle `r` (zero inside it).
 fn distance_to(z: Complex, r: crate::conformal::ConformalRegion<f64>) -> f64 {
     let ((x0, x1), (y0, y1)) = (r.real_bounds(), r.imaginary_bounds());
@@ -488,10 +505,22 @@ impl ModePoint {
         };
         let old = self.signature().map_err(|_| BranchFailure::Exterior)?;
         let stack = provenance.stack();
+        // The coupled channel (B2) continues isotropic open exteriors, whose two
+        // waves share either scalar channel's κ; its stations solve on the
+        // coupled in-plane chart only.
+        let coupled = provenance.polarisation().is_none();
+        if coupled
+            && (!spatial
+                || [stack.left_exterior(), stack.right_exterior()]
+                    .iter()
+                    .any(|m| m.scalar().is_none()))
+        {
+            return Err(BranchFailure::InvalidRequest);
+        }
         let pol = provenance
             .polarisation()
-            .ok_or(BranchFailure::InvalidRequest)?;
-        let [left, right] = old.open_exteriors().ok_or(BranchFailure::Exterior)?;
+            .unwrap_or(lamina_core::Polarisation::TransverseElectric);
+        let [left, right] = isotropic_exteriors(old).ok_or(BranchFailure::Exterior)?;
         // Continue each accepted root along the physical predictor segment.
         // The caller declares a regular neighbourhood covering these steps.
         let continue_root = |mut r: Complex, region, mat| {
@@ -591,8 +620,13 @@ impl ModePoint {
                 coordinate: prediction,
             };
             if spatial {
-                let problem = p::InPlaneProblem::in_plane(stack.clone(), target, pol, backend)
-                    .map_err(|e| fail(e.to_string()))?;
+                let problem = p::InPlaneProblem::in_plane(
+                    stack.clone(),
+                    target,
+                    provenance.channel(),
+                    backend,
+                )
+                .map_err(|e| fail(e.to_string()))?;
                 let domain = problem
                     .domain(bounds, selection, Default::default(), domain_assumption)
                     .map_err(|e| fail(e.to_string()))?;
@@ -681,13 +715,34 @@ where
 /// refused: neighbours that close cannot be separated by a station.
 pub const RESOLUTION_FACTOR: f64 = 1e3;
 
-/// Half the native-chart distance to the nearer ladder neighbour, capped.
+/// Half the station-chart distance to the nearer ladder neighbour, capped.
+/// Points found on the conformal chart measure it in their native coordinate.
+/// Points of the coupled β-plane count (native coordinate β) convert the β
+/// distance to the station's chart z = ln((κ_l + κ_r)/(2ik0)): Δz ≈ Δβ |Σ β/κ| /
+/// |κ_l + κ_r|.
 fn ladder_radius(basis: &GuidedBasis, index: usize, cap: f64) -> f64 {
-    let z = basis.modes[index].native_coordinate();
+    let mode = &basis.modes[index];
+    let conformal = mode.provenance().coordinate_kind() == CoordinateKind::Conformal;
+    let scale = match (
+        conformal,
+        mode.signature().ok().and_then(isotropic_exteriors),
+    ) {
+        (true, _) => 1.,
+        (false, Some([l, r])) => {
+            let b = mode.physical_coordinate();
+            ((b / l + b / r).norm() / (l + r).norm()).max(f64::MIN_POSITIVE)
+        }
+        (false, None) => 1.,
+    };
+    let at = |m: &ModePoint| match conformal {
+        true => m.native_coordinate(),
+        false => m.physical_coordinate(),
+    };
+    let z = at(mode);
     [index.checked_sub(1), Some(index + 1)]
         .into_iter()
         .flatten()
         .filter_map(|j| basis.modes.get(j))
-        .map(|m| 0.5 * (m.native_coordinate() - z).norm())
+        .map(|m| 0.5 * scale * (at(m) - z).norm())
         .fold(cap, f64::min)
 }
