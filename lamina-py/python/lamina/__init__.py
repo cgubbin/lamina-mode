@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping, Sequence
 
@@ -36,6 +36,22 @@ from ._native import (
     UnsupportedTermination,
 )
 
+
+class ModeAbsent(LaminaError):
+    """The requested mode does not exist: the enumeration is certified complete
+    and holds fewer modes of that family. This is physics, not a failure."""
+
+
+class EnumerationIncomplete(LaminaError):
+    """The enumeration is not certified complete, so a mode's existence or order
+    cannot be decided. `gaps` holds the unresolved intervals and `completeness`
+    the basis's completeness."""
+
+    def __init__(self, message: str, completeness: str, gaps: tuple[Any, ...]) -> None:
+        super().__init__(message)
+        self.completeness = completeness
+        self.gaps = gaps
+
 __all__ = [
     "SCHEMA_VERSION",
     "CONVENTIONS",
@@ -52,6 +68,7 @@ __all__ = [
     "Parameter",
     "GuidedSensitivity",
     "GroupIndex",
+    "FieldIntegrals",
     "Layer",
     "Wall",
     "Pml",
@@ -97,6 +114,12 @@ __all__ = [
     "LaminaError",
     "SchemaError",
     "InvalidInput",
+    "ModeAbsent",
+    "TrackedMode",
+    "GuidedSweep",
+    "track_guided_modes",
+    "sweep_wavelength",
+    "EnumerationIncomplete",
     "UnsupportedTermination",
     "EnumerationFailed",
     "FieldsFailed",
@@ -198,6 +221,17 @@ class Material:
     @property
     def refractive_index(self) -> float:
         return math.sqrt(self.relative_permittivity * self.relative_permeability)
+
+    @classmethod
+    def from_index(cls, n: float) -> Material:
+        """A nonmagnetic material of real refractive index `n`: ε = n².
+
+        A bare number given as a material is a relative permittivity, not an
+        index: `Stack(left=1.444**2, ...)` or `Material.from_index(1.444)`."""
+        n = float(n)
+        if not (math.isfinite(n) and n > 0):
+            raise InvalidInput(f"a refractive index must be finite and positive, got {n}")
+        return cls(n * n)
 
     def refractive_index_at(self, wavelength_m: float) -> float:
         return self.refractive_index
@@ -680,6 +714,12 @@ class Layer:
 
     def to_dict(self) -> dict[str, Any]:
         return {"material": self.material.to_dict(), "thickness_m": self.thickness_m}
+
+    @classmethod
+    def from_index(cls, n: float, thickness_m: float) -> Layer:
+        """A nonmagnetic layer of real refractive index `n` (ε = n²). A bare
+        number given as a layer material is a permittivity, not an index."""
+        return cls(Material.from_index(n), thickness_m)
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> Layer:
@@ -1198,6 +1238,66 @@ class GuidedBasis(_Record):
         """Each mode's label: "TE", "TM" or "hybrid"."""
         return tuple(m.label for m in self.modes)
 
+    def mode(self, family: Literal["TE", "TM", "hybrid"], order: int) -> Mode:
+        """The mode of `family` with the given `order` (0 the fundamental), in
+        this basis's descending-|β| order.
+
+        Raises `ModeAbsent` when the enumeration is certified complete and holds
+        fewer modes of `family`: the mode does not exist. Raises
+        `EnumerationIncomplete` when the answer is not certified: the count
+        failed, or an unresolved gap lies above the candidate's |β| (where a
+        higher mode of the family could hide), or the candidate is missing from
+        an incomplete basis. A mode is never chosen by order alone.
+        """
+        if family not in ("TE", "TM", "hybrid"):
+            raise InvalidInput(f'family must be "TE", "TM" or "hybrid", got {family!r}')
+        order = int(order)
+        if order < 0:
+            raise InvalidInput(f"order must be non-negative, got {order}")
+        of_family = [m for m in self.modes if m.label == family]
+        candidate = of_family[order] if order < len(of_family) else None
+        if self.is_complete:
+            if candidate is None:
+                raise ModeAbsent(
+                    f"{family}{order} does not exist: the complete enumeration holds "
+                    f"{len(of_family)} {family} mode(s)"
+                )
+            return candidate
+        # Not certified: the order holds only if no gap lies above the candidate.
+        if (
+            self.completeness == "partial"
+            and candidate is not None
+            and all(g.abs_beta_rad_per_m[1] < abs(candidate.beta_rad_per_m) for g in self.unresolved)
+        ):
+            return candidate
+        raise EnumerationIncomplete(
+            f"{family}{order} cannot be certified: completeness is {self.completeness!r} "
+            f"with {len(self.unresolved)} unresolved interval(s)",
+            self.completeness,
+            self.unresolved,
+        )
+
+    def power_fractions(self, mode_index: int) -> np.ndarray:
+        """The fraction of one mode's power in each region (left exterior, layers,
+        right exterior), from closed-form flux integrals; the fractions sum to
+        one. Unlike `sensitivity(...).power_fractions`, this needs no parameter
+        and holds for modes solved on the coupled channel."""
+        flux = self.field_integrals(int(mode_index)).values[0].real
+        return _readonly(flux / flux.sum())
+
+    def n_eff_sensitivity(self, mode_index: int, parameter: Parameter) -> complex:
+        """dn_eff/dp of one mode per the parameter's SI unit, from dβ/dp.
+
+        At fixed wavelength dn_eff/dp = (dβ/dp)/k0. For `Parameter.wavelength()`,
+        n_eff = βλ/(2π) also varies through k0: dn_eff/dλ = (dβ/dλ)/k0 + n_eff/λ.
+        """
+        s = self.sensitivity(mode_index, parameter)
+        k0 = self.k0_rad_per_m
+        rate = s.dbeta_rad_per_m / k0
+        if parameter.kind == "wavelength":
+            rate += (s.beta_rad_per_m / k0) / self.input.request.wavelength_m
+        return complex(rate)
+
     def __len__(self) -> int:
         return len(self.modes)
 
@@ -1256,11 +1356,37 @@ class GuidedBasis(_Record):
             object.__setattr__(self, "_native", native)
         return native
 
-    def sample_fields(self, mode_index: int, z_m: Sequence[float] | np.ndarray) -> GuidedProfile:
-        """Unit-power E and H of one mode at positions z (m) through the stack."""
-        z = np.ascontiguousarray(z_m, dtype=float).ravel()
-        text = self._solver().sample_fields(int(mode_index), z.tolist())
+    def sample_fields(
+        self, mode_index: int, z_m: Sequence[float] | np.ndarray, side: str = "+z"
+    ) -> GuidedProfile:
+        """Unit-power E and H of one mode at positions z (m) through the stack.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        z = _positions(z_m)
+        text = self._solver().sample_fields(int(mode_index), z.tolist(), side)
         return GuidedProfile.from_dict(json.loads(text))
+
+    def field_arrays(
+        self,
+        z_m: Sequence[float] | np.ndarray,
+        modes: Sequence[int] | None = None,
+        side: str = "+z",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Unit-power E (V/m) and H (A/m) of `modes` (default: all) at positions
+        z (m), as complex128 arrays of shape (n_modes, n_points, 3), identical to
+        `sample_fields` mode by mode. No JSON crosses the boundary, and the
+        interpreter lock is released while fields are evaluated.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
 
     def local_derivatives(
         self, mode_index: int, thickness_layers: Sequence[int] = ()
@@ -1292,6 +1418,38 @@ class GuidedBasis(_Record):
         text = self._solver().group_index(int(mode_index), float(tolerance))
         return GroupIndex.from_dict(json.loads(text))
 
+    def field_integrals(
+        self,
+        first_mode: int,
+        second_mode: int | None = None,
+        forms: Sequence[str | Mapping[str, Any]] = ("power_flux",),
+    ) -> FieldIntegrals:
+        """Closed-form integrals of quadratic forms of two unit-power modes of this
+        basis over every region: left exterior, each layer, right exterior.
+
+        `second_mode` defaults to `first_mode`. Each form is a name or a mapping:
+
+        - "power_flux": (1/2) ∫ (E_b × H_a*) · x dz in W/m. Its real part summed
+          over regions is the mode's signed power (±1) when a = b.
+        - "cross": (1/2) ∫ (E_a × H_b) · x dz in W/m, unconjugated (the
+          bilinear product of pole-residue normalisation).
+        - "electric_energy": (1/4) ε0 ∫ E_a* · ε E_b dz in J/m².
+        - "magnetic_energy": (1/4) μ0 ∫ H_a* · μ H_b dz in J/m².
+        - {"form": "custom", "weight": W, "conjugate": bool}: ∫ f_a W f_b dz in
+          V²/m on f = (Ex, Ey, Ez, Z0Hx, Z0Hy, Z0Hz), W a 6 × 6 complex array
+          whose rows index the first mode, f_a conjugated when `conjugate`.
+
+        Integrals are exact (not sampled). For nearly degenerate modes (weakly
+        coupled guides) each mode's field is uncertain by about its root error
+        over the splitting: unit power holds to 1e-11 or better at
+        splitting/β above 2e-4, degrading to about 1e-8 at 5e-7; a pair too
+        close to resolve leaves the basis incomplete. A side closed by a PML raises
+        `UnsupportedTermination`; a malformed or non-finite weight `InvalidInput`.
+        """
+        second = first_mode if second_mode is None else second_mode
+        text = self._solver().field_integrals(int(first_mode), int(second), _form_specs(forms))
+        return FieldIntegrals.from_dict(json.loads(text))
+
     def local_coupling(self, parameter: Parameter, gap_rad_per_m: float | None = None) -> LocalCoupling:
         """The perturbation matrix and coupling coefficients of this basis along a
         fixed-wavelength `parameter`.
@@ -1316,6 +1474,10 @@ class GuidedBasis(_Record):
         field_id: str | None = None,
     ) -> FieldProjection:
         """Project a supplied field onto this complete basis.
+
+        The modes are unit-power profiles and the pairing is the conjugated power
+        overlap, the form that matches that normalisation (see
+        `PowerNormalisation`).
 
         `field(z_m, side)` returns `(E, H)`: E in V/m and H in A/m, each three
         complex components (x, y, z), at position `z_m` in the field's own
@@ -1348,10 +1510,67 @@ class GuidedBasis(_Record):
         )
         return FieldProjection.from_dict(json.loads(text))
 
+    def project_tabulated(
+        self,
+        coordinates_m: Sequence[float] | np.ndarray,
+        electric_v_per_m: Any,
+        magnetic_a_per_m: Any,
+        rule: str = "quadratic",
+        origin_m: float = 0.0,
+        rank_rtol: float = 1e-8,
+        field_id: str | None = None,
+    ) -> FieldProjection:
+        """Project tabulated field data onto this complete basis.
+
+        `rule` declares how the data reconstruct the field F:
+
+        - "linear": linear between consecutive positions `coordinates_m`.
+        - "quadratic": quadratic through consecutive triples; each run between
+          repeated positions needs an even number of intervals.
+        - "cell_average": constant over each cell; `coordinates_m` are the cell
+          edges and E, H hold one average per cell.
+
+        E (V/m) and H (A/m) have shape (n, 3). For a point rule, a position given
+        twice holds the -z then the +z limit there. Every material interface
+        inside the support must be such a repeated position (or a cell edge), or
+        `InvalidInput` is raised: F is never reconstructed across a
+        discontinuity. F vanishes outside the data. The reconstruction is
+        integrated against each mode accurately, so its error is the declared
+        reconstruction's alone (about h^2 for linear and cell averages, h^3 to h^4
+        for quadratic). A stack with a PML side raises `InvalidInput`.
+
+        The result is the record of `project_field`, with `interfaces_m` the
+        data's break points and `reconstruction` naming the rule.
+        """
+        z = _positions(coordinates_m)
+        arrays = []
+        for name, values in (("electric_v_per_m", electric_v_per_m), ("magnetic_a_per_m", magnetic_a_per_m)):
+            a = np.asarray(values, dtype=complex)
+            if a.ndim != 2 or a.shape[1] != 3:
+                raise InvalidInput(f"{name} must have shape (n, 3), got {a.shape}")
+            arrays.append(np.ascontiguousarray(a.astype("<c16")).tobytes())
+        text = self._solver().project_tabulated(
+            str(rule),
+            z.tolist(),
+            arrays[0],
+            arrays[1],
+            float(origin_m),
+            float(rank_rtol),
+            None if field_id is None else str(field_id),
+        )
+        return FieldProjection.from_dict(json.loads(text))
+
 
 @dataclass(frozen=True)
 class PowerNormalisation:
     """How a profile was scaled to unit longitudinal power.
+
+    Normalisation and pairing go together: unit-power guided profiles pair under
+    the conjugated power overlap (`power_overlap`, `GuidedBasis.project_field`),
+    and modal-basis modes, normalised to unit unconjugated self-pairing (the pole
+    residue), pair under the unconjugated form (`ModalBasis.project_field`, the
+    "cross" field integral). For a lossless guided mode the two norms differ by
+    `bilinear_norm_w_per_m`, a recorded factor and phase.
 
     `phase_reference_component` names the left-interface field made real and
     positive: "Ey+Z0Hy", or "Ex+Z0Hx" where that vanishes. `bilinear_norm_w_per_m`
@@ -1412,6 +1631,7 @@ class GuidedProfile(_Record):
     magnetic_a_per_m: np.ndarray
     normalisation: PowerNormalisation
     relative_boundary_defect: float | None
+    interface_side: str = "+z"
     _kind = "guided_profile"
 
     def to_dict(self) -> dict[str, Any]:
@@ -1430,6 +1650,7 @@ class GuidedProfile(_Record):
             "magnetic_imag": h.imag.tolist(),
             "normalisation": self.normalisation.to_dict(),
             "relative_boundary_defect": self.relative_boundary_defect,
+            **({"interface_side": "-z"} if self.interface_side == "-z" else {}),
         }
 
     @classmethod
@@ -1444,6 +1665,7 @@ class GuidedProfile(_Record):
             _components(d["magnetic_real"], d["magnetic_imag"]),
             PowerNormalisation.from_dict(d["normalisation"]),
             d["relative_boundary_defect"],
+            d.get("interface_side", "+z"),
         )
 
 
@@ -1822,6 +2044,93 @@ def _origins(origins_m: tuple[float, float]) -> list[float]:
     return [float(first), float(second)]
 
 
+def _positions(z_m: Sequence[float] | np.ndarray) -> np.ndarray:
+    """One-dimensional finite float64 positions."""
+    z = np.asarray(z_m, dtype=float)
+    if z.ndim != 1:
+        raise InvalidInput(f"z_m must be one-dimensional, got shape {z.shape}")
+    if not np.all(np.isfinite(z)):
+        raise InvalidInput("z_m must be finite")
+    return np.ascontiguousarray(z)
+
+
+def _field_arrays(native: Any, z_m: Any, modes: Sequence[Any], side: str) -> tuple[np.ndarray, np.ndarray]:
+    z = _positions(z_m)
+    indices = [int(getattr(m, "index", m)) for m in modes]
+    e, h = native.field_arrays(indices, z.astype("<f8").tobytes(), side)
+    shape = (len(indices), len(z), 3)
+    out = tuple(np.frombuffer(b, dtype="<c16").reshape(shape) for b in (e, h))
+    return out[0], out[1]
+
+
+def _form_specs(forms: Sequence[str | Mapping[str, Any]]) -> str:
+    """Serialise field-integral forms: names, or mappings with a 6 x 6 custom weight."""
+    specs = []
+    for f in forms:
+        if isinstance(f, str):
+            specs.append({"form": f})
+            continue
+        spec = dict(f)
+        if spec.get("form") == "custom":
+            w = np.asarray(spec["weight"], dtype=complex)
+            if w.shape != (6, 6):
+                raise InvalidInput(f"custom weight must be 6 x 6, got {w.shape}")
+            spec["weight"] = [[[float(z.real), float(z.imag)] for z in row] for row in w]
+            spec["conjugate"] = bool(spec.get("conjugate", True))
+        specs.append(spec)
+    return _dumps(specs)
+
+@dataclass(frozen=True, eq=False)
+class FieldIntegrals(_Record):
+    """Closed-form region integrals of quadratic forms of two unit-power modes.
+
+    `values` is a complex array of shape (n_forms, n_regions), regions ordered
+    left exterior, layers left to right, right exterior. `boundaries_m` are the
+    interface positions, the first interface at 0. See
+    `GuidedBasis.field_integrals` for each form's definition and units.
+    """
+
+    conventions: Mapping[str, str]
+    assumption: str
+    input_hash: str
+    first_mode_index: int
+    second_mode_index: int
+    forms: tuple[Mapping[str, Any], ...]
+    values: np.ndarray
+    boundaries_m: np.ndarray
+    _kind = "field_integrals"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "lamina.field_integrals",
+            "schema_version": SCHEMA_VERSION,
+            "conventions": dict(self.conventions),
+            "assumption": self.assumption,
+            "input_hash": self.input_hash,
+            "first_mode_index": self.first_mode_index,
+            "second_mode_index": self.second_mode_index,
+            "forms": [dict(f) for f in self.forms],
+            "values": [[_pair(z) for z in row] for row in self.values],
+            "boundaries_m": [float(z) for z in self.boundaries_m],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> FieldIntegrals:
+        values = np.array([[_c(z) for z in row] for row in d["values"]], dtype=complex)
+        values.setflags(write=False)
+        boundaries = np.array(d["boundaries_m"], dtype=float)
+        boundaries.setflags(write=False)
+        return cls(
+            MappingProxyType(dict(d["conventions"])),
+            d["assumption"],
+            d["input_hash"],
+            d["first_mode_index"],
+            d["second_mode_index"],
+            tuple(MappingProxyType(dict(f)) for f in d["forms"]),
+            values,
+            boundaries,
+        )
+
 def _complex_matrix(re: Sequence[Sequence[float]], im: Sequence[Sequence[float]]) -> np.ndarray:
     return _readonly(np.asarray(re, dtype=float) + 1j * np.asarray(im, dtype=float))
 
@@ -2148,6 +2457,7 @@ class FieldProjection(_Record):
     coefficients: np.ndarray | None
     condition_number: float | None
     residual_w_per_m: float | None
+    reconstruction: str | None = None
     _kind = "guided_projection"
 
     @property
@@ -2180,6 +2490,7 @@ class FieldProjection(_Record):
             "coefficients_imag": None if c is None else c.imag.tolist(),
             "condition_number": self.condition_number,
             "residual_w_per_m": self.residual_w_per_m,
+            **({} if self.reconstruction is None else {"reconstruction": self.reconstruction}),
         }
 
     @classmethod
@@ -2205,6 +2516,7 @@ class FieldProjection(_Record):
             coefficients,
             d["condition_number"],
             d["residual_w_per_m"],
+            d.get("reconstruction"),
         )
 
 
@@ -2308,19 +2620,213 @@ def reciprocity(
 # ---------------------------------------------------------------- entry point
 
 
-def enumerate_guided_modes(stack: Stack, request: GuidedRequest) -> GuidedBasis:
+def enumerate_guided_modes(stack: Stack, request: GuidedRequest, strict: bool = False) -> GuidedBasis:
     """Enumerate the guided modes of `stack` for `request`.
 
     Partial coverage is a result, not an error: read `completeness`,
-    `expected`, `found` and `unresolved` together. Invalid inputs raise
-    `InvalidInput`, and a stack closed by a `Pml` raises its subclass
-    `UnsupportedTermination`; a failed enumeration raises `EnumerationFailed`.
+    `expected`, `found` and `unresolved` together. With `strict`, a result that
+    is not certified complete raises `EnumerationIncomplete` (carrying its
+    gaps) instead. Invalid inputs raise `InvalidInput`, and a stack closed by a
+    `Pml` raises its subclass `UnsupportedTermination`; a failed enumeration
+    raises `EnumerationFailed`.
     """
     resolved = GuidedInput.resolve(stack, request)
     native = _native.enumerate_guided_modes(resolved.to_json())
     basis = GuidedBasis.from_dict(json.loads(native.record_json()))
     object.__setattr__(basis, "_native", native)
+    if strict and not basis.is_complete:
+        raise EnumerationIncomplete(
+            f"enumeration is {basis.completeness!r}: expected {basis.expected}, found "
+            f"{basis.found}, {len(basis.unresolved)} unresolved interval(s)",
+            basis.completeness,
+            basis.unresolved,
+        )
     return basis
+
+
+# ---------------------------------------------------------------- sweeps
+
+
+@dataclass(frozen=True)
+class TrackedMode:
+    """One mode followed through a sweep.
+
+    `indices[k]` is its index in step k's basis, or None before `born` and from
+    `lost_at` on. `cause` says why it was lost: "cutoff" (certified absent in a
+    complete basis), "ambiguous" (two or more plausible continuations),
+    "unmatched" (no plausible continuation) or "unresolved" (the basis at that
+    step is incomplete). An identity is never reassigned to another mode.
+    """
+
+    label: str
+    born: int
+    indices: tuple[int | None, ...]
+    lost_at: int | None
+    cause: Literal["cutoff", "ambiguous", "unmatched", "unresolved"] | None
+
+
+@dataclass(frozen=True, eq=False)
+class GuidedSweep:
+    """Counted bases at every step of a sweep and the modes followed through it."""
+
+    bases: tuple[GuidedBasis, ...]
+    modes: tuple[TrackedMode, ...]
+
+    @property
+    def n_eff(self) -> np.ndarray:
+        """Effective indices, shape (modes, steps); nan where a mode is absent."""
+        out = np.full((len(self.modes), len(self.bases)), np.nan, dtype=complex)
+        for i, m in enumerate(self.modes):
+            for k, index in enumerate(m.indices):
+                if index is not None:
+                    out[i, k] = self.bases[k].modes[index].n_eff
+        return _readonly(out)
+
+
+class _Identity:
+    def __init__(self, label: str, born: int, index: int, steps: int) -> None:
+        self.label, self.born = label, born
+        self.indices: list[int | None] = [None] * steps
+        self.indices[born] = index
+        self.lost_at: int | None = None
+        self.cause: str | None = None
+
+    def lose(self, step: int, cause: str) -> None:
+        self.lost_at, self.cause = step, cause
+
+    def frozen(self) -> TrackedMode:
+        return TrackedMode(self.label, self.born, tuple(self.indices), self.lost_at, self.cause)
+
+
+def track_guided_modes(
+    stacks: Sequence[Stack],
+    request: GuidedRequest,
+    parameter: Parameter | None = None,
+    values: Sequence[float] | None = None,
+    minimum_overlap_w_per_m: float = 0.2,
+    ambiguity_margin: float = 0.01,
+) -> GuidedSweep:
+    """Follow the guided modes of a sequence of stacks at one wavelength.
+
+    Each stack is enumerated (a counted basis at every step). Consecutive bases
+    are matched by power overlap: a pair is plausible above
+    `minimum_overlap_w_per_m` (unit-power modes overlap themselves at 1 W/m) and
+    within `ambiguity_margin` of the best score on both sides. When `parameter`
+    is given with its `values` (one per stack, SI), each mode's β predicted along
+    it breaks overlap ties. Modes appearing later are followed from the step
+    where they appear. TE or TM bases only; modes of the coupled channel raise
+    `InvalidInput`.
+    """
+    stacks = list(stacks)
+    if not stacks:
+        raise InvalidInput("at least one stack is required")
+    if (parameter is None) != (values is None):
+        raise InvalidInput("give parameter and values together")
+    if values is not None and len(values) != len(stacks):
+        raise InvalidInput(f"{len(values)} values for {len(stacks)} stacks")
+    bases = [enumerate_guided_modes(s, request) for s in stacks]
+    alive: list[_Identity] = []
+    done: list[_Identity] = []
+    steps = len(bases)
+    for i, m in enumerate(bases[0].modes):
+        alive.append(_Identity(m.label, 0, i, steps))
+    for k in range(1, steps):
+        prev, nxt = bases[k - 1], bases[k]
+        text = _native.match_guided(
+            prev._solver(),
+            nxt._solver(),
+            None if parameter is None else _dumps(parameter.to_dict()),
+            0.0 if values is None else float(values[k]) - float(values[k - 1]),
+            [0.0, 0.0],
+            float(minimum_overlap_w_per_m),
+            float(ambiguity_margin),
+        )
+        result = json.loads(text)
+        forward = {s: d for s, d in result["matches"]}
+        clustered = {s for sources, _ in result["ambiguous"] for s in sources}
+        claimed = set(forward.values())
+        for ident in list(alive):
+            i = ident.indices[k - 1]
+            if i in forward:
+                ident.indices[k] = forward[i]
+                continue
+            if not nxt.is_complete:
+                ident.lose(k, "unresolved")
+            elif i in clustered:
+                ident.lose(k, "ambiguous")
+            elif nxt.labels.count(ident.label) < prev.labels.count(ident.label):
+                ident.lose(k, "cutoff")
+            else:
+                ident.lose(k, "unmatched")
+            alive.remove(ident)
+            done.append(ident)
+        for j in result["unmatched_destination"]:
+            if j not in claimed:
+                alive.append(_Identity(nxt.modes[j].label, k, j, steps))
+    identities = sorted(alive + done, key=lambda t: (t.born, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
+
+
+def sweep_wavelength(
+    stack: Stack, request: GuidedRequest, wavelengths_m: Sequence[float]
+) -> GuidedSweep:
+    """Enumerate the guided modes of `stack` at each wavelength and follow them.
+
+    Identity is the label and order within a family: TE or TM modes of a
+    separable stack are ordered by node count and cannot cross one another,
+    and a TE/TM crossing is separated by label. Bases holding hybrid modes
+    raise `InvalidInput`: same-family crossings occur there, and identity
+    across wavelengths would need evidence not yet available. A mode lost to
+    cutoff is certified absent; one lost in an incomplete basis is
+    "unresolved". Modes appearing later are followed from where they appear.
+    """
+    wavelengths = [float(w) for w in wavelengths_m]
+    if not wavelengths:
+        raise InvalidInput("at least one wavelength is required")
+    bases = [enumerate_guided_modes(stack, replace(request, wavelength_m=w)) for w in wavelengths]
+    for k, b in enumerate(bases):
+        if "hybrid" in b.labels:
+            raise InvalidInput(
+                f"the basis at {wavelengths[k]} m holds hybrid modes: wavelength identity by "
+                "family and order holds only for TE and TM of a separable stack"
+            )
+    steps = len(bases)
+    tracked: dict[tuple[str, int], _Identity] = {}
+    for k, b in enumerate(bases):
+        orders: dict[str, int] = {}
+        present = set()
+        for i, m in enumerate(b.modes):
+            order = orders.get(m.label, 0)
+            orders[m.label] = order + 1
+            key = (m.label, order)
+            present.add(key)
+            ident = tracked.get(key)
+            if ident is None:
+                if b.is_complete or all(
+                    g.abs_beta_rad_per_m[1] < abs(m.beta_rad_per_m) for g in b.unresolved
+                ):
+                    tracked[key] = _Identity(m.label, k, i, steps)
+            elif ident.lost_at is None:
+                ident.indices[k] = i
+        for key, ident in tracked.items():
+            if ident.lost_at is None and ident.born < k and ident.indices[k] is None:
+                try:
+                    b.mode(*key)
+                except ModeAbsent:
+                    ident.lose(k, "cutoff")
+                except EnumerationIncomplete:
+                    ident.lose(k, "unresolved")
+                else:  # present in the basis but its order is not certified
+                    ident.lose(k, "unresolved")
+            elif ident.lost_at is None and key in present and not b.is_complete:
+                # Keep only orders the basis certifies.
+                try:
+                    b.mode(*key)
+                except EnumerationIncomplete:
+                    ident.indices[k] = None
+                    ident.lose(k, "unresolved")
+    identities = sorted(tracked.values(), key=lambda t: (t.born, t.label, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
 
 
 # ---------------------------------------------------------------- modal bases
@@ -2618,12 +3124,63 @@ class ModalBasis(_Record):
             object.__setattr__(self, "_native", native)
         return native
 
-    def profile(self, mode: int, z_m: Sequence[float] | np.ndarray) -> ModalProfile:
+    def profile(
+        self, mode: int, z_m: Sequence[float] | np.ndarray, side: str = "+z"
+    ) -> ModalProfile:
         """Normalised E and H of one mode at positions z (m), with each sample's
         region. A position beyond a wall, or an ill-conditioned mode, raises
-        `InvalidInput`."""
-        z = np.ascontiguousarray(z_m, dtype=float).ravel()
-        return ModalProfile.from_dict(json.loads(self._solver().profile(int(mode), z.tolist())))
+        `InvalidInput`.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        z = _positions(z_m)
+        return ModalProfile.from_dict(json.loads(self._solver().profile(int(mode), z.tolist(), side)))
+
+    def field_arrays(
+        self,
+        z_m: Sequence[float] | np.ndarray,
+        modes: Sequence[int] | None = None,
+        side: str = "+z",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Normalised E (V/m) and H (A/m) of `modes` (default: all) at positions
+        z (m), as complex128 arrays of shape (n_modes, n_points, 3), identical to
+        `profile` mode by mode, with the interpreter lock released.
+
+        `side` picks the one-sided limit of a sample exactly on an interface:
+        "+z" (default) the region above it, "-z" the region below. Positions
+        are compared with the interfaces in metres, so a position one ulp
+        away from an interface is not on it.
+        """
+        return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
+
+    def field_integrals(
+        self,
+        first_mode: int,
+        second_mode: int | None = None,
+        forms: Sequence[str | Mapping[str, Any]] = ("cross",),
+    ) -> FieldIntegrals:
+        """Closed-form region integrals of two modes of this basis at its own
+        normalisation: unit unconjugated self-pairing, so "cross" sums to 1 W/m on
+        the diagonal and to 0 between distinct modes. Forms are as for
+        `GuidedBasis.field_integrals`.
+
+        Leaky modes (fields growing into an open exterior) and ill-conditioned
+        modes raise `InvalidInput`; a PML side raises `UnsupportedTermination`.
+
+        Nearly degenerate modes (a weakly coupled pair) are individually
+        ill-conditioned: their roots are pinned only to the characteristic's
+        residual floor, and each mode's field is uncertain by about that error
+        over their splitting. Integrals and sampled profiles then agree to
+        roughly 1e-8 at splitting/β ≈ 5e-7 and to 1e-11 or better above
+        splitting/β ≈ 2e-4 (any coupler with a coupling length under a
+        millimetre). Their span stays well conditioned.
+        """
+        second = first_mode if second_mode is None else second_mode
+        text = self._solver().field_integrals(int(first_mode), int(second), _form_specs(forms))
+        return FieldIntegrals.from_dict(json.loads(text))
 
     def project_field(
         self,
@@ -2636,6 +3193,10 @@ class ModalBasis(_Record):
         exterior: tuple[Sequence[ExteriorWave], Sequence[ExteriorWave]] = ((), ()),
     ) -> BasisProjection:
         """Expand a supplied field F in this basis's normalised modes f_m.
+
+        The modes are normalised to unit unconjugated self-pairing and the
+        pairing is the unconjugated form, the one that matches that
+        normalisation (see `PowerNormalisation`).
 
         Solves G a = b with G[m, n] = ⟨f_m, f_n⟩ and b[m] = ⟨f_m, F⟩, both under
         the unconjugated pairing of `definitions`, on the basis's partition with
@@ -2668,6 +3229,57 @@ class ModalBasis(_Record):
             float(origin_m),
             float(rank_rtol),
             _dumps([[w.to_dict() for w in left], [w.to_dict() for w in right]]),
+            None if field_id is None else str(field_id),
+        )
+        return BasisProjection.from_dict(json.loads(text))
+
+    def project_tabulated(
+        self,
+        coordinates_m: Sequence[float] | np.ndarray,
+        electric_v_per_m: Any,
+        magnetic_a_per_m: Any,
+        rule: str = "quadratic",
+        origin_m: float = 0.0,
+        rank_rtol: float = 1e-8,
+        field_id: str | None = None,
+    ) -> BasisProjection:
+        """Expand tabulated field data in this basis's normalised modes, under
+        the unconjugated pairing.
+
+        `rule` declares how the data reconstruct the field F:
+
+        - "linear": linear between consecutive positions `coordinates_m`.
+        - "quadratic": quadratic through consecutive triples; each run between
+          repeated positions needs an even number of intervals.
+        - "cell_average": constant over each cell; `coordinates_m` are the cell
+          edges and E, H hold one average per cell.
+
+        E (V/m) and H (A/m) have shape (n, 3). For a point rule, a position given
+        twice holds the -z then the +z limit there. Every material interface
+        inside the support must be such a repeated position (or a cell edge), or
+        `InvalidInput` is raised: F is never reconstructed across a
+        discontinuity. F vanishes outside the data. The reconstruction is
+        integrated against each mode accurately, so its error is the declared
+        reconstruction's alone (about h^2 for linear and cell averages, h^3 to h^4
+        for quadratic). A stack with a PML side raises `InvalidInput`.
+
+        The result is the record of `project_field`, with `interfaces_m` the
+        data's break points and `reconstruction` naming the rule.
+        """
+        z = _positions(coordinates_m)
+        arrays = []
+        for name, values in (("electric_v_per_m", electric_v_per_m), ("magnetic_a_per_m", magnetic_a_per_m)):
+            a = np.asarray(values, dtype=complex)
+            if a.ndim != 2 or a.shape[1] != 3:
+                raise InvalidInput(f"{name} must have shape (n, 3), got {a.shape}")
+            arrays.append(np.ascontiguousarray(a.astype("<c16")).tobytes())
+        text = self._solver().project_tabulated(
+            str(rule),
+            z.tolist(),
+            arrays[0],
+            arrays[1],
+            float(origin_m),
+            float(rank_rtol),
             None if field_id is None else str(field_id),
         )
         return BasisProjection.from_dict(json.loads(text))
@@ -2743,6 +3355,7 @@ class ModalProfile(_Record):
     stretched_z_m: np.ndarray | None = None
     stretch: np.ndarray | None = None
     pml_fields: str | None = None
+    interface_side: str = "+z"
     _kind = "modal_profile"
 
     def to_dict(self) -> dict[str, Any]:
@@ -2772,6 +3385,7 @@ class ModalProfile(_Record):
                     }
                 }
             ),
+            **({"interface_side": "-z"} if self.interface_side == "-z" else {}),
         }
 
     @classmethod
@@ -2790,6 +3404,7 @@ class ModalProfile(_Record):
             None if pml is None else _pml_array(pml["stretched_z_m"]),
             None if pml is None else _pml_array(pml["stretch"]),
             None if pml is None else pml["fields"],
+            d.get("interface_side", "+z"),
         )
 
 
@@ -2931,6 +3546,7 @@ class BasisProjection(_Record):
     residual_includes_continuum: bool
     status: str
     scope: str
+    reconstruction: str | None = None
     _kind = "basis_projection"
 
     @property
@@ -2975,6 +3591,7 @@ class BasisProjection(_Record):
             "residual_includes_continuum": self.residual_includes_continuum,
             "status": self.status,
             "scope": self.scope,
+            **({} if self.reconstruction is None else {"reconstruction": self.reconstruction}),
         }
 
     @classmethod
@@ -3016,6 +3633,7 @@ class BasisProjection(_Record):
             d["residual_includes_continuum"],
             d["status"],
             d["scope"],
+            d.get("reconstruction"),
         )
 
 

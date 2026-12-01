@@ -27,6 +27,12 @@ preflight:
 test:
     cargo test --all
 
+# Crate-surface gates: a crate depending only on lamina-mode, and the build
+# without the default materials feature.
+downstream:
+    cargo run --quiet --manifest-path tests/downstream/Cargo.toml
+    cargo test --no-default-features --profile release-test
+
 lint:
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings
@@ -34,6 +40,7 @@ lint:
 ci:
     just lint
     just test
+    just downstream
     just docs
     just flake-check
 

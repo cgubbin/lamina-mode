@@ -41,6 +41,36 @@ pub struct GuidedWindow {
     pub refinement: RefinementConfig,
     pub assumption: AnalyticAssumption,
 }
+impl GuidedWindow {
+    /// Every forward guided mode of `family` at a vacuum `wavelength`, with
+    /// the defaults of the Python bindings.
+    ///
+    /// `abs_beta` spans the whole guided range: enumeration clips its upper
+    /// end to the stack's largest material line ([`GuidedBasis::upper_bound`])
+    /// and its lower end to the open exteriors' light line plus
+    /// `cutoff_margin`. The margin is 1e-5 rad/m for TE or TM and 1e-6 k0 for
+    /// every mode, whose argument-principle count needs the wider margin.
+    /// Every field stays public and overridable.
+    pub fn new(wavelength: Length<f64>, family: impl Into<ModeFamily>) -> Self {
+        let family = family.into();
+        let cutoff_margin = match family {
+            // 1e-5 rad/m in cm⁻¹.
+            ModeFamily::Polarised(_) => 1e-7,
+            ModeFamily::All => 1e-6 * TAU / wavelength.as_centimetres(),
+        };
+        Self {
+            wavelength,
+            family,
+            direction: GuidedDirection::Forward,
+            abs_beta: [0., f64::MAX],
+            cutoff_margin,
+            phase_tolerance: 1e-10,
+            max_subdivisions: 1000,
+            refinement: RefinementConfig::default(),
+            assumption: AnalyticAssumption::CallerAssumedHolomorphicPoleFree,
+        }
+    }
+}
 /// A diagonal entry of ε or μ in the stack frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TensorEntry {

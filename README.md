@@ -102,6 +102,33 @@ scattering amplitudes at repaired exceptional points can remain unavailable even
 when the characteristic and its derivatives continue finitely. Exact directional
 cutoffs and finite homogeneous dynamic range remain limitations.
 
+## Using lamina-mode from another crate
+
+Depend on lamina-mode alone and reach its dependencies through it, so that
+only the lamina-core it was validated with can be in play:
+
+```rust
+use lamina_mode::prelude::*;   // Stack, Constant, Length, GuidedWindow, enumerate_guided_modes, ...
+use lamina_mode::core::Wall;   // anything else in lamina-core
+use lamina_mode::units::LengthUnit;
+// lamina_mode::materials::* with the default `materials` feature
+
+let stack = Stack::from_analytical_materials(Constant::vacuum(), Constant::dielectric(2.25))
+    .analytical_layer(Constant::dielectric(4.0), Length::centimetres(1.2))
+    .finalise();
+let basis = enumerate_guided_modes(
+    stack,
+    GuidedWindow::new(Length::centimetres(1.0), Polarisation::TransverseElectric),
+)?;
+assert!(basis.is_complete());
+```
+
+`lamina_mode::core` is the core this release was built and validated with. The
+stability promise is for the prelude and lamina-mode's own types, and a
+breaking core release is a breaking lamina-mode release. `just downstream`
+builds a crate whose only dependency is lamina-mode and checks it against the
+analytic slab.
+
 ## Bound problem and domain construction
 
 The internal `problem` module underlying the public facade provides three coherent construction flows:

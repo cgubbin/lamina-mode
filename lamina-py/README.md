@@ -27,6 +27,38 @@ assert lamina.GuidedBasis.from_json(text) == basis
 basis.input.canonical_hash()              # cache key for the input
 ```
 
+## Platform characterisation and port fields
+
+```python
+si, ox = lamina.Material.from_index(3.48), lamina.Material.from_index(1.444)
+stack = lamina.Stack(left=ox, layers=[lamina.Layer.from_index(3.48, 220e-9)], right=ox)
+basis = lamina.enumerate_guided_modes(
+    stack, lamina.GuidedRequest(wavelength_m=1.55e-6, family="TE"), strict=True
+)
+te0 = basis.mode("TE", 0)              # basis.mode("TE", 1) raises ModeAbsent
+basis.power_fractions(te0.index)       # per region, sums to 1
+basis.n_eff_sensitivity(te0.index, lamina.Parameter.thickness(0))  # per m
+
+z = np.linspace(-1e-6, 1.22e-6, 10_001)
+E, H = basis.field_arrays(z)           # (modes, points, 3) complex128, V/m and A/m
+basis.field_arrays([0.0], side="-z")   # the limit from below at the interface
+basis.field_integrals(0, forms=("power_flux", "electric_energy"))  # exact, per region
+basis.project_tabulated(z_data, E_data, H_data, rule="quadratic")  # grid data -> coefficients
+
+sweep = lamina.track_guided_modes(stacks, request, lamina.Parameter.thickness(0), thicknesses)
+sweep.n_eff                            # (modes, steps), nan where a mode is lost
+[(m.label, m.lost_at, m.cause) for m in sweep.modes]
+```
+
+- A bare number given as a material is a relative permittivity; use
+  `from_index` for refractive indices.
+- `mode()` raises `ModeAbsent` only when a complete enumeration certifies the
+  absence. An incomplete search raises `EnumerationIncomplete`, carrying its
+  gaps.
+- In tabulated data, repeat a position to give the -z and then the +z value at
+  an interface. Data that would be reconstructed across an interface are
+  refused.
+
 ## Sensitivities and the group index
 
 ```python
@@ -98,6 +130,16 @@ a negative real or non-positive imaginary part is `InvalidInput`. A PML-closed s
 modal basis (below).
 
 ## Pairings
+
+Each normalisation has its matching pairing. Guided profiles are scaled to
+unit power, ½ Re ∫ (E × H*) · x dz = ±1 W/m; pair them with the conjugated
+power overlap (`power_overlap`, `GuidedBasis.project_field`). Modal-basis modes
+are normalised to unit unconjugated self-pairing, ¼ ∫ (E × H + E × H) · x dz =
+1 W/m (the pole residue); pair them with the unconjugated form
+(`ModalBasis.project_field`, the `"cross"` field integral). Mixing the two
+gives coefficients that are wrong by a phase and, for lossy or leaky modes, in
+magnitude. For a lossless guided mode the norms differ by the recorded
+`bilinear_norm_w_per_m`.
 
 Modes pair with each other, from one basis or from two stacks at one wavelength, and with supplied fields:
 

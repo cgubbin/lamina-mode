@@ -1,7 +1,6 @@
 //! Enumerate and sample a power-normalized TE slab basis at one vacuum wavelength.
-use lamina_core::{Constant, FieldSampling, Polarisation, Scatter2, Stack};
-use lamina_mode::*;
-use lamina_units::Length;
+use lamina_mode::prelude::*;
+use lamina_mode::{GuidedObservationFrame, GuidedPerturbation};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stack = Stack::from_analytical_materials(Constant::vacuum(), Constant::dielectric(2.25))
         .analytical_layer(Constant::dielectric(4.), Length::centimetres(2.))

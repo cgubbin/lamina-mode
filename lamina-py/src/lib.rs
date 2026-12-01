@@ -7,13 +7,17 @@
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 mod basis;
+mod integrals;
 mod materials;
 mod pair;
 mod records;
 mod sens;
 mod solve;
+mod tabulated;
+mod track;
 
 use lamina_mode::Complex;
 use records as rec;
@@ -83,6 +87,19 @@ fn json<R: rec::Record>(record: &R) -> PyResult<String> {
     rec::to_canonical(record).map_err(SchemaError::new_err)
 }
 
+/// Positions in metres from little-endian float64 bytes.
+fn positions(bytes: &[u8]) -> PyResult<Vec<f64>> {
+    if !bytes.len().is_multiple_of(8) {
+        return Err(InvalidInput::new_err("z must be float64"));
+    }
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
+        .collect())
+}
+
 fn parameter(json: &str) -> PyResult<rec::Parameter> {
     serde_json::from_str(json).map_err(|e| InvalidInput::new_err(format!("parameter: {e}")))
 }
@@ -101,11 +118,39 @@ impl NativeBasis {
     }
 
     /// Unit-power fields of one mode at the given z positions (m), serialised.
-    fn sample_fields(&self, py: Python<'_>, mode_index: usize, z_m: Vec<f64>) -> PyResult<String> {
+    /// A sample on an interface takes the limit from `side` ("+z" or "-z").
+    #[pyo3(signature = (mode_index, z_m, side="+z"))]
+    fn sample_fields(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        z_m: Vec<f64>,
+        side: &str,
+    ) -> PyResult<String> {
+        let side = solve::Side::parse(side).map_err(raise)?;
         let record = py
-            .detach(|| solve::profile(&self.solved, mode_index, &z_m))
+            .detach(|| solve::profile(&self.solved, mode_index, &z_m, side))
             .map_err(raise)?;
         json(&record)
+    }
+
+    /// Unit-power E (V/m) and H (A/m) of `modes` at z (little-endian float64
+    /// bytes, m), as two little-endian complex128 buffers of shape
+    /// (modes, samples, 3).
+    #[pyo3(signature = (modes, z_bytes, side="+z"))]
+    fn field_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        modes: Vec<usize>,
+        z_bytes: &[u8],
+        side: &str,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let side = solve::Side::parse(side).map_err(raise)?;
+        let z_m = positions(z_bytes)?;
+        let (e, h) = py
+            .detach(|| solve::field_arrays(&self.solved, &modes, &z_m, side))
+            .map_err(raise)?;
+        Ok((PyBytes::new(py, &e), PyBytes::new(py, &h)))
     }
 
     /// Total sensitivity of one mode to a serialised parameter: dβ/dp, unit-power
@@ -124,6 +169,23 @@ impl NativeBasis {
             .map_err(|e| InvalidInput::new_err(format!("frame: {e}")))?;
         let record = py
             .detach(|| sens::sensitivity(&self.solved, mode_index, parameter, &z_m, frame))
+            .map_err(raise)?;
+        json(&record)
+    }
+
+    /// Closed-form region integrals of serialised forms of two unit-power
+    /// modes, serialised.
+    fn field_integrals(
+        &self,
+        py: Python<'_>,
+        first_mode: usize,
+        second_mode: usize,
+        forms_json: &str,
+    ) -> PyResult<String> {
+        let record = py
+            .detach(|| {
+                integrals::field_integrals(&self.solved, first_mode, second_mode, forms_json)
+            })
             .map_err(raise)?;
         json(&record)
     }
@@ -179,6 +241,37 @@ impl NativeBasis {
             Err(pair::ProjectionFailure::Failure(f)) => Err(raise(f)),
             Err(pair::ProjectionFailure::Raised(e)) => Err(e),
         }
+    }
+
+    /// Project tabulated data (positions or cell edges in m; E and H as
+    /// little-endian complex128 bytes of shape (n, 3)) under a declared
+    /// reconstruction `rule`, serialised.
+    #[pyo3(signature = (rule, coordinates_m, electric, magnetic, origin_m, rank_rtol, field_id=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn project_tabulated(
+        &self,
+        py: Python<'_>,
+        rule: &str,
+        coordinates_m: Vec<f64>,
+        electric: &[u8],
+        magnetic: &[u8],
+        origin_m: f64,
+        rank_rtol: f64,
+        field_id: Option<String>,
+    ) -> PyResult<String> {
+        let request = tabulated::TabulatedRequest {
+            rule,
+            coordinates_m: &coordinates_m,
+            electric,
+            magnetic,
+            origin_m,
+            rank_rtol,
+            field_id,
+        };
+        let record = py
+            .detach(|| tabulated::guided(&self.solved, request))
+            .map_err(raise)?;
+        json(&record)
     }
 
     /// Local characteristic partials and implicit slopes of one mode, serialised.
@@ -237,9 +330,53 @@ impl NativeModalBasis {
     }
 
     /// Normalised fields of one mode at the given z positions (m), serialised.
-    fn profile(&self, py: Python<'_>, mode_index: usize, z_m: Vec<f64>) -> PyResult<String> {
+    /// A sample on an interface takes the limit from `side` ("+z" or "-z").
+    #[pyo3(signature = (mode_index, z_m, side="+z"))]
+    fn profile(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        z_m: Vec<f64>,
+        side: &str,
+    ) -> PyResult<String> {
+        let side = solve::Side::parse(side).map_err(raise)?;
         let record = py
-            .detach(|| basis::profile(&self.solved, mode_index, &z_m))
+            .detach(|| basis::profile(&self.solved, mode_index, &z_m, side))
+            .map_err(raise)?;
+        json(&record)
+    }
+
+    /// Normalised E (V/m) and H (A/m) of `modes` at z, as for
+    /// `NativeBasis.field_arrays`.
+    #[pyo3(signature = (modes, z_bytes, side="+z"))]
+    fn field_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        modes: Vec<usize>,
+        z_bytes: &[u8],
+        side: &str,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let side = solve::Side::parse(side).map_err(raise)?;
+        let z_m = positions(z_bytes)?;
+        let (e, h) = py
+            .detach(|| basis::field_arrays(&self.solved, &modes, &z_m, side))
+            .map_err(raise)?;
+        Ok((PyBytes::new(py, &e), PyBytes::new(py, &h)))
+    }
+
+    /// Closed-form region integrals of serialised forms of two basis modes at
+    /// the basis's own normalisation, serialised.
+    fn field_integrals(
+        &self,
+        py: Python<'_>,
+        first_mode: usize,
+        second_mode: usize,
+        forms_json: &str,
+    ) -> PyResult<String> {
+        let record = py
+            .detach(|| {
+                integrals::modal_field_integrals(&self.solved, first_mode, second_mode, forms_json)
+            })
             .map_err(raise)?;
         json(&record)
     }
@@ -291,6 +428,37 @@ impl NativeModalBasis {
             Err(pair::ProjectionFailure::Raised(e)) => Err(e),
         }
     }
+
+    /// Project tabulated data (positions or cell edges in m; E and H as
+    /// little-endian complex128 bytes of shape (n, 3)) under a declared
+    /// reconstruction `rule`, serialised.
+    #[pyo3(signature = (rule, coordinates_m, electric, magnetic, origin_m, rank_rtol, field_id=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn project_tabulated(
+        &self,
+        py: Python<'_>,
+        rule: &str,
+        coordinates_m: Vec<f64>,
+        electric: &[u8],
+        magnetic: &[u8],
+        origin_m: f64,
+        rank_rtol: f64,
+        field_id: Option<String>,
+    ) -> PyResult<String> {
+        let request = tabulated::TabulatedRequest {
+            rule,
+            coordinates_m: &coordinates_m,
+            electric,
+            magnetic,
+            origin_m,
+            rank_rtol,
+            field_id,
+        };
+        let record = py
+            .detach(|| tabulated::modal(&self.solved, request))
+            .map_err(raise)?;
+        json(&record)
+    }
 }
 
 /// Solve a serialised modal basis input. Returns the native basis.
@@ -337,6 +505,40 @@ fn normalise_modal_basis_input(input_json: &str) -> PyResult<String> {
     let (input, _) =
         rec::canonicalise::<rec::ModalBasisInput>(input_json).map_err(SchemaError::new_err)?;
     json(&basis::normalise(input).map_err(raise)?)
+}
+
+/// Overlap correspondences from `previous` to `next` (one wavelength),
+/// breaking ties with predictions along a serialised parameter stepped by
+/// `increment` (SI), as JSON.
+#[pyfunction]
+#[pyo3(signature = (previous, next, parameter_json, increment, origins_m, minimum_overlap_w_per_m, ambiguity_margin))]
+#[allow(clippy::too_many_arguments)]
+fn match_guided(
+    py: Python<'_>,
+    previous: PyRef<'_, NativeBasis>,
+    next: PyRef<'_, NativeBasis>,
+    parameter_json: Option<&str>,
+    increment: f64,
+    origins_m: [f64; 2],
+    minimum_overlap_w_per_m: f64,
+    ambiguity_margin: f64,
+) -> PyResult<String> {
+    let parameter = parameter_json.map(parameter).transpose()?;
+    let (a, b) = (&previous.solved, &next.solved);
+    let result = py
+        .detach(|| {
+            track::match_bases(
+                a,
+                b,
+                parameter,
+                increment,
+                origins_m,
+                minimum_overlap_w_per_m,
+                ambiguity_margin,
+            )
+        })
+        .map_err(raise)?;
+    serde_json::to_string(&result).map_err(|e| SchemaError::new_err(e.to_string()))
 }
 
 /// Power overlap of two modes, serialised.
@@ -428,6 +630,7 @@ fn canonical(kind: &str, json: &str) -> PyResult<(String, String)> {
         "local_derivatives" => go::<rec::LocalDerivatives>(json),
         "guided_sensitivity" => go::<rec::GuidedSensitivity>(json),
         "group_index" => go::<rec::GroupIndex>(json),
+        "field_integrals" => go::<rec::FieldIntegrals>(json),
         "guided_power_overlap" => go::<rec::PowerOverlap>(json),
         "guided_overlap_sensitivity" => go::<rec::OverlapSensitivity>(json),
         "guided_reciprocity" => go::<rec::Reciprocity>(json),
@@ -468,14 +671,14 @@ fn normalise_input(input_json: &str) -> PyResult<String> {
 /// with exact entries at quarter turns.
 #[pyfunction]
 fn rotation_from_euler(alpha: f64, beta: f64, gamma: f64) -> [[f64; 3]; 3] {
-    *lamina_core::Rotation::from_euler(alpha, beta, gamma).matrix()
+    *lamina_mode::core::Rotation::from_euler(alpha, beta, gamma).matrix()
 }
 
 /// The rotation matrix taking the material c axis onto the direction at polar
 /// angle `theta` from z and azimuth `phi` from x (radians), rows first.
 #[pyfunction]
 fn rotation_from_optic_axis(theta: f64, phi: f64) -> [[f64; 3]; 3] {
-    *lamina_core::Rotation::from_optic_axis(theta, phi).matrix()
+    *lamina_mode::core::Rotation::from_optic_axis(theta, phi).matrix()
 }
 
 /// lamina-mode's default refinement controls, serialised.
@@ -518,6 +721,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeBasis>()?;
     m.add_class::<NativeModalBasis>()?;
     m.add_function(wrap_pyfunction!(modal_basis, m)?)?;
+    m.add_function(wrap_pyfunction!(match_guided, m)?)?;
     m.add_function(wrap_pyfunction!(basis_pairing, m)?)?;
     m.add_function(wrap_pyfunction!(normalise_modal_basis_input, m)?)?;
     m.add_function(wrap_pyfunction!(chart_window_covering, m)?)?;

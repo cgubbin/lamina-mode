@@ -26,6 +26,7 @@ pub const MODAL_PROFILE_SCHEMA: &str = "lamina.modal_profile";
 pub const BASIS_PAIRING_SCHEMA: &str = "lamina.basis_pairing";
 pub const BASIS_PROJECTION_SCHEMA: &str = "lamina.basis_projection";
 pub const BASIS_LOCAL_COUPLING_SCHEMA: &str = "lamina.basis_local_coupling";
+pub const FIELD_INTEGRALS_SCHEMA: &str = "lamina.field_integrals";
 
 /// The pairing each record kind evaluates. A record's `definition` must equal
 /// its kind's, as its conventions must equal the current ones.
@@ -514,6 +515,10 @@ pub struct GuidedProfile {
     pub normalisation: PowerNormalisation,
     /// Null for modes solved on the coupled channel.
     pub relative_boundary_defect: Option<f64>,
+    /// "-z" when samples on an interface took the limit from -z; omitted
+    /// for the default +z, so other profiles keep their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_side: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -692,6 +697,43 @@ pub struct PowerOverlap {
     pub quadrature_change_w_per_m: f64,
 }
 
+/// A quadratic form of two modes' fields `(E, Z0 H)` (see `FieldForm`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FieldFormSpec {
+    /// (1/2) ∫ (E_b × H_a*) · x dz, W/m.
+    PowerFlux,
+    /// (1/2) ∫ (E_a × H_b) · x dz, W/m, unconjugated.
+    Cross,
+    /// (1/4) ε0 ∫ E_a* · ε E_b dz, J/m².
+    ElectricEnergy,
+    /// (1/4) μ0 ∫ H_a* · μ H_b dz, J/m².
+    MagneticEnergy,
+    /// ∫ f_a W f_b dz on f = (E, Z0 H), V²/m; f_a conjugated when `conjugate`.
+    Custom {
+        weight: Vec<Vec<C2>>,
+        conjugate: bool,
+    },
+}
+
+/// Closed-form region integrals of two unit-power modes of one basis.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FieldIntegrals {
+    pub schema: String,
+    pub schema_version: u32,
+    pub conventions: Conventions,
+    pub assumption: String,
+    pub input_hash: String,
+    pub first_mode_index: usize,
+    pub second_mode_index: usize,
+    pub forms: Vec<FieldFormSpec>,
+    /// `values[form][region]`: left exterior, layers left to right, right exterior.
+    pub values: Vec<Vec<C2>>,
+    /// Interface positions, the first interface at 0.
+    pub boundaries_m: Vec<f64>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OverlapSensitivity {
@@ -796,6 +838,11 @@ pub struct FieldProjection {
     pub coefficients_imag: Option<Vec<f64>>,
     pub condition_number: Option<f64>,
     pub residual_w_per_m: Option<f64>,
+    /// The reconstruction of tabulated data ("linear", "quadratic" or
+    /// "cell_average"); omitted for a supplied callable, so its records keep
+    /// their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconstruction: Option<String>,
 }
 
 /// The definitions every modal basis, profile and basis pairing carries.
@@ -952,6 +999,10 @@ pub struct ModalProfile {
     /// there; omitted otherwise, so other profiles keep their form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pml: Option<PmlSamples>,
+    /// "-z" when samples on an interface took the limit from -z; omitted
+    /// for the default +z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_side: Option<String>,
 }
 
 /// The fixed statement of what a profile's fields are inside a PML.
@@ -1057,6 +1108,11 @@ pub struct BasisProjection {
     pub residual_includes_continuum: bool,
     pub status: BasisStatus,
     pub scope: String,
+    /// The reconstruction of tabulated data ("linear", "quadratic" or
+    /// "cell_average"); omitted for a supplied callable, so its records keep
+    /// their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconstruction: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1149,6 +1205,7 @@ record!(GuidedProfile, PROFILE_SCHEMA, conventions);
 record!(LocalDerivatives, DERIVATIVES_SCHEMA, conventions);
 record!(GuidedSensitivity, SENSITIVITY_SCHEMA, conventions);
 record!(GroupIndex, GROUP_INDEX_SCHEMA, conventions);
+record!(FieldIntegrals, FIELD_INTEGRALS_SCHEMA, conventions);
 
 macro_rules! pairing_record {
     ($ty:ty, $schema:expr, $definition:expr) => {
