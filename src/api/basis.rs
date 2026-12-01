@@ -320,6 +320,11 @@ impl BasisMode {
     pub(super) fn is_normalised(&self) -> bool {
         !self.terms.is_empty()
     }
+
+    /// Seed points and coefficients of the normalised mode.
+    pub(super) fn terms(&self) -> &[(ModePoint, Complex)] {
+        &self.terms
+    }
 }
 
 fn seed_samples<B: ModalFieldBackend<Region>>(

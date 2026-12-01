@@ -1,13 +1,15 @@
 //! Complete modal bases in a β window and their pairings, in SI.
 use crate::records::{self as rec, Rect2};
-use crate::solve::{Failure, M_PER_CM, Z0_OHM, assumption, c2, finite_positive, normalise_stack};
-use lamina_core::Scatter2;
+use crate::solve::{
+    Failure, M_PER_CM, Side, Z0_OHM, assumption, c2, finite_positive, normalise_stack,
+};
+use lamina_mode::core::Scatter2;
+use lamina_mode::units::Length;
 use lamina_mode::{
     Absent, BasisFieldError, BasisLimit, BasisScope, ExteriorSheet, GuidedOverlapRegistration,
     ModalBasisError, ModalBasisRequest, ModalWindow, Normalisation, PairingError, Rect,
     SignReference, WindowError,
 };
-use lamina_units::Length;
 use std::f64::consts::TAU;
 
 /// A solved basis with its record.
@@ -270,6 +272,7 @@ pub fn profile(
     solved: &SolvedBasis,
     mode_index: usize,
     z_m: &[f64],
+    side: Side,
 ) -> Result<rec::ModalProfile, Failure> {
     let mode = solved.basis.modes.get(mode_index).ok_or_else(|| {
         Failure::Invalid(format!(
@@ -278,7 +281,7 @@ pub fn profile(
         ))
     })?;
     let spec = &solved.record.input.stack;
-    let sampling = crate::solve::sampling(spec, z_m)?;
+    let sampling = crate::solve::sampling_sided(spec, z_m, side)?;
     let fields = mode
         .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
         .map_err(|e| match e {
@@ -296,9 +299,11 @@ pub fn profile(
     // Each sample's region, and inside a PML its stretched coordinate z̃ and
     // stretch s(ζ) = 1 + c (ζ/d)^m at the outward depth ζ from the start.
     let sample = |z: f64| {
-        let (termination, outward) = if z < 0. {
+        // On an interface, the region on the requested side.
+        let minus = side == Side::Minus;
+        let (termination, outward) = if z < 0. || (minus && z == 0.) {
             (&spec.left_termination, -1.)
-        } else if z >= length {
+        } else if z > length || (!minus && z == length) {
             (&spec.right_termination, 1.)
         } else {
             return ("layer", None);
@@ -358,7 +363,51 @@ pub fn profile(
         magnetic_real: part(3..6, 1. / Z0_OHM, false),
         magnetic_imag: part(3..6, 1. / Z0_OHM, true),
         pml,
+        interface_side: (side == Side::Minus).then(|| "-z".to_owned()),
     })
+}
+
+/// Normalised E (V/m) and H (A/m) of `modes` at `z_m`, as little-endian
+/// complex128 bytes of shape (modes, samples, 3) each.
+pub fn field_arrays(
+    solved: &SolvedBasis,
+    modes: &[usize],
+    z_m: &[f64],
+    side: Side,
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let sampling = crate::solve::sampling_sided(&solved.record.input.stack, z_m, side)?;
+    let capacity = modes.len() * z_m.len() * 3 * 16;
+    let (mut e, mut h) = (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
+    for &index in modes {
+        let mode = solved.basis.modes.get(index).ok_or_else(|| {
+            Failure::Invalid(format!(
+                "mode_index {index} is out of range for {} modes",
+                solved.basis.modes.len()
+            ))
+        })?;
+        let fields = mode
+            .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
+            .map_err(|e| match e {
+                BasisFieldError::IllConditioned => {
+                    Failure::Invalid(format!("mode {index} is ill-conditioned: {e}"))
+                }
+                BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
+            })?;
+        if fields.len() != z_m.len() {
+            return Err(Failure::Fields(
+                "sample count changed during recovery".into(),
+            ));
+        }
+        for s in &fields {
+            for (c, value) in s.iter().enumerate() {
+                let scale = if c < 3 { 1. } else { 1. / Z0_OHM };
+                let out = if c < 3 { &mut e } else { &mut h };
+                out.extend_from_slice(&(value.re * scale).to_le_bytes());
+                out.extend_from_slice(&(value.im * scale).to_le_bytes());
+            }
+        }
+    }
+    Ok((e, h))
 }
 
 fn pairing_failure(e: PairingError) -> Failure {
@@ -591,52 +640,20 @@ pub fn project(
             _ => Failure::Integration(e.to_string()),
         })
     })?;
-    let solution = p.solution.as_ref();
-    let coefficients = solution.map(|s| s.coefficients.iter().copied().collect::<Vec<_>>());
-    let rhs = &p.right_hand_side;
-    let n = p.modes.len();
-    let gram = |i: usize, j: usize| p.gram[(i, j)];
-    Ok(rec::BasisProjection {
-        schema: rec::BASIS_PROJECTION_SCHEMA.to_owned(),
-        schema_version: rec::SCHEMA_VERSION,
-        conventions: rec::Conventions::current(),
-        definitions: rec::Definitions::current(),
-        definition: rec::BASIS_PROJECTION_DEFINITION.to_owned(),
-        assumption: assumption(spec).to_owned(),
-        input_hash: solved.record.input_hash.clone(),
-        field_id: request.field_id,
-        support_m: [lo + 0., hi + 0.],
-        interfaces_m: request.interfaces_m.iter().map(|z| z + 0.).collect(),
-        origin_m: request.origin_m + 0.,
-        exterior: request.exterior,
-        rank_rtol: request.rank_rtol,
-        modes: p.modes.clone(),
-        gram_real: rows_of(n, &gram, |z| z.re, 1.),
-        gram_imag: rows_of(n, &gram, |z| z.im, 1.),
-        right_hand_side_real: rhs.iter().map(|z| z.re).collect(),
-        right_hand_side_imag: rhs.iter().map(|z| z.im).collect(),
-        rank: p.rank,
-        singular_values_w_per_m: p.singular_values.clone(),
-        gram_defect: p.gram_defect,
-        partition_m: to_m(&p.partition_cm),
-        field_sample_count,
-        sample_count: p.sample_count,
-        quadrature_change_w_per_m: p.quadrature_change_w_per_m,
-        coefficients_real: coefficients
-            .as_ref()
-            .map(|c| c.iter().map(|z| z.re).collect()),
-        coefficients_imag: coefficients
-            .as_ref()
-            .map(|c| c.iter().map(|z| z.im).collect()),
-        condition_number: solution.map(|s| s.condition_number),
-        equation_residual_w_per_m: solution.map(|s| s.equation_residual_w_per_m),
-        field_scale_w_per_m: p.field_scale_w_per_m,
-        residual_scale_w_per_m: solution.map(|s| s.residual_scale_w_per_m),
-        relative_residual: solution.and_then(|s| s.relative_residual),
-        residual_includes_continuum: p.residual_includes_continuum,
-        status: status(p.status),
-        scope: scope(p.scope),
-    })
+    Ok(basis_projection_record(
+        solved,
+        &p,
+        request.exterior,
+        crate::pair::ProjectionContext {
+            support_m: [lo, hi],
+            interfaces_m: request.interfaces_m.to_vec(),
+            origin_m: request.origin_m,
+            rank_rtol: request.rank_rtol,
+            field_id: request.field_id,
+            field_sample_count,
+            reconstruction: None,
+        },
+    ))
 }
 
 /// The local coupling of a modal basis along one fixed-wavelength parameter.
@@ -662,12 +679,12 @@ pub fn local_coupling(
         }
         _ => {}
     }
-    if let Some(gap) = gap_rad_per_m {
-        if !(gap.is_finite() && gap >= 0.) {
-            return invalid(format!(
-                "gap_rad_per_m must be finite and non-negative, got {gap}"
-            ));
-        }
+    if let Some(gap) = gap_rad_per_m
+        && !(gap.is_finite() && gap >= 0.)
+    {
+        return invalid(format!(
+            "gap_rad_per_m must be finite and non-negative, got {gap}"
+        ));
     }
     let input = &solved.record.input;
     let k0_cm = k0_rad_per_m(input.wavelength_m) * M_PER_CM;
@@ -720,4 +737,59 @@ pub fn local_coupling(
         status: status(coupling.status),
         scope: scope(coupling.scope),
     })
+}
+
+pub fn basis_projection_record(
+    solved: &SolvedBasis,
+    p: &lamina_mode::BasisFieldProjection,
+    exterior: [Vec<rec::ExteriorWave>; 2],
+    c: crate::pair::ProjectionContext,
+) -> rec::BasisProjection {
+    let solution = p.solution.as_ref();
+    let coefficients = solution.map(|s| s.coefficients.iter().copied().collect::<Vec<_>>());
+    let rhs = &p.right_hand_side;
+    let n = p.modes.len();
+    let gram = |i: usize, j: usize| p.gram[(i, j)];
+    rec::BasisProjection {
+        schema: rec::BASIS_PROJECTION_SCHEMA.to_owned(),
+        schema_version: rec::SCHEMA_VERSION,
+        conventions: rec::Conventions::current(),
+        definitions: rec::Definitions::current(),
+        definition: rec::BASIS_PROJECTION_DEFINITION.to_owned(),
+        assumption: assumption(&solved.record.input.stack).to_owned(),
+        input_hash: solved.record.input_hash.clone(),
+        field_id: c.field_id,
+        support_m: c.support_m.map(|z| z + 0.),
+        interfaces_m: c.interfaces_m.iter().map(|z| z + 0.).collect(),
+        origin_m: c.origin_m + 0.,
+        exterior,
+        rank_rtol: c.rank_rtol,
+        modes: p.modes.clone(),
+        gram_real: rows_of(n, &gram, |z| z.re, 1.),
+        gram_imag: rows_of(n, &gram, |z| z.im, 1.),
+        right_hand_side_real: rhs.iter().map(|z| z.re).collect(),
+        right_hand_side_imag: rhs.iter().map(|z| z.im).collect(),
+        rank: p.rank,
+        singular_values_w_per_m: p.singular_values.clone(),
+        gram_defect: p.gram_defect,
+        partition_m: to_m(&p.partition_cm),
+        field_sample_count: c.field_sample_count,
+        sample_count: p.sample_count,
+        quadrature_change_w_per_m: p.quadrature_change_w_per_m,
+        coefficients_real: coefficients
+            .as_ref()
+            .map(|c| c.iter().map(|z| z.re).collect()),
+        coefficients_imag: coefficients
+            .as_ref()
+            .map(|c| c.iter().map(|z| z.im).collect()),
+        condition_number: solution.map(|s| s.condition_number),
+        equation_residual_w_per_m: solution.map(|s| s.equation_residual_w_per_m),
+        field_scale_w_per_m: p.field_scale_w_per_m,
+        residual_scale_w_per_m: solution.map(|s| s.residual_scale_w_per_m),
+        relative_residual: solution.and_then(|s| s.relative_residual),
+        residual_includes_continuum: p.residual_includes_continuum,
+        status: status(p.status),
+        scope: scope(p.scope),
+        reconstruction: c.reconstruction,
+    }
 }

@@ -222,3 +222,84 @@ def test_field_id_enters_the_hash_and_is_null_when_absent():
     assert anonymous.field_id is None
     assert first.input_hash == basis.input_hash
     assert first.support_m == support and first.interfaces_m == (0.0, D) and first.origin_m == 0.0
+
+
+# Tabulated data under a declared reconstruction (python-guided-overlaps).
+
+
+def tabulate(field, segments, n):
+    """Positions and (E, H) on `n` intervals per segment, each interface given
+    twice: its -z then its +z limit."""
+    z, e, h = [], [], []
+    for lo, hi in segments:
+        for i in range(n + 1):
+            x = hi if i == n else lo + (hi - lo) * i / n
+            side = "right" if i == 0 else "left" if i == n else "interior"
+            fe, fh = field(x, side)
+            z.append(x)
+            e.append(fe)
+            h.append(fh)
+    return np.array(z), np.array(e), np.array(h)
+
+
+@pytest.mark.parametrize("polarisation", ["TE", "TM"])
+def test_tabulated_projection_matches_the_callable_path(polarisation):
+    basis = solve(polarisation)
+    expected = np.array(COEFFICIENTS[: basis.found])
+    field, _, tail = superposition(basis, expected)
+    segments = [(-tail, 0.0), (0.0, D), (D, D + tail)]
+    z, e, h = tabulate(field, segments, 400)
+    tabulated = basis.project_tabulated(z, e, h, rule="quadratic", field_id="slab")
+    callable_ = basis.project_field(field, (-tail, D + tail), interfaces_m=(0.0, D))
+    assert tabulated.is_full_rank
+    np.testing.assert_allclose(tabulated.coefficients, callable_.coefficients, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(tabulated.coefficients, expected, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(tabulated.gram_w_per_m, callable_.gram_w_per_m, rtol=0, atol=1e-12)
+    assert tabulated.reconstruction == "quadratic" and callable_.reconstruction is None
+    assert tabulated.interfaces_m == (0.0, D)
+    assert tabulated.field_sample_count == len(z)
+    again = lamina.FieldProjection.from_json(tabulated.to_json())
+    assert again.canonical_hash() == tabulated.canonical_hash()
+    assert "reconstruction" not in callable_.to_dict()
+
+
+def test_tabulated_projection_refuses_ill_posed_data():
+    basis = solve("TE")
+    field, _, tail = superposition(basis, COEFFICIENTS[: basis.found])
+    z, e, h = tabulate(field, [(-tail, 0.0), (0.0, D), (D, D + tail)], 40)
+    with pytest.raises(lamina.InvalidInput, match="shape"):
+        basis.project_tabulated(z, e[:, :2], h)
+    with pytest.raises(lamina.InvalidInput, match="values for"):
+        basis.project_tabulated(z[:-1], e, h)
+    with pytest.raises(lamina.InvalidInput, match="rule"):
+        basis.project_tabulated(z, e, h, rule="spline")
+    # One segment straddling the core's right interface.
+    z2, e2, h2 = tabulate(field, [(-tail, 0.0), (0.0, D + tail)], 40)
+    with pytest.raises(lamina.InvalidInput, match="interface"):
+        basis.project_tabulated(z2, e2, h2, rule="linear")
+
+
+def test_tabulated_projection_onto_a_modal_basis():
+    k0 = 2.0 * math.pi / 1.0e-6
+    a, gap = 0.35e-6, 0.45e-6
+    walled = lamina.Stack(
+        2.25, [(4.0, 2 * a)], 2.25, lamina.Wall("pec", -gap), lamina.Wall("pec", 2 * a + gap)
+    )
+    basis = lamina.modal_basis(walled, 1.0e-6, "TE", lamina.BetaWindow.forward(2.1 * k0, 3.0 * k0, 0.05 * k0))
+    n = len(basis.modes)
+    expected = np.array([1.0 / (1 + m) + 0.3j for m in range(n)])
+    z, e, h = [], [], []
+    for lo, hi in [(-gap, 0.0), (0.0, 2 * a), (2 * a, 2 * a + gap)]:
+        x = np.linspace(lo, hi, 129)
+        fe = np.zeros((len(x), 3), dtype=complex)
+        fh = np.zeros_like(fe)
+        for side, rows in (("+z", slice(0, -1)), ("-z", slice(-1, None))):
+            me, mh = basis.field_arrays(x[rows], side=side)
+            fe[rows] = np.tensordot(expected, me, axes=1)
+            fh[rows] = np.tensordot(expected, mh, axes=1)
+        z.append(x)
+        e.append(fe)
+        h.append(fh)
+    result = basis.project_tabulated(np.concatenate(z), np.concatenate(e), np.concatenate(h))
+    assert result.is_full_rank and result.reconstruction == "quadratic"
+    np.testing.assert_allclose(result.coefficients, expected, rtol=0, atol=1e-6)

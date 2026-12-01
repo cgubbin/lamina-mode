@@ -590,3 +590,71 @@ fn default_gap_and_threshold_separate_the_fixtures() {
         beta / K
     );
 }
+
+/// `mode-field-integrals` on modal bases: the closed-form `Cross` form is the
+/// basis's own unconjugated normalisation, checked against the sampled
+/// `modal_pairing_with`, for a lossless twin (with a Löwdin group) and a lossy
+/// Drude core (complex modes).
+///
+/// Near degeneracy the closed-form seed and field recovery reconstruct the
+/// field from the same root with a sensitivity that grows as the split
+/// shrinks; measured on the twin, |closed − 1| ≈ 6e-17 cm⁻² / split² (2e-9
+/// at split 1.7e-4, 6e-6 at 3.1e-6). The tolerance follows that law with a
+/// 20× margin. Spike 2.4 (design.md, "Near-degenerate conditioning") traces
+/// it to the root's conditioning, not to either reconstruction.
+#[test]
+fn basis_field_integrals_reproduce_the_unconjugated_pairing() {
+    let backend = Scatter2::new();
+    let registration = GuidedOverlapRegistration {
+        origins_cm: [0., 0.],
+    };
+    let cases = [
+        ("twin", basis(twin(2.15, PEC), request(TE, twin_window()))),
+        ("lossy TE", basis(lossy(PEC), request(TE, forward()))),
+        ("lossy TM", basis(lossy(PMC), request(TM, forward()))),
+    ];
+    for (name, b) in &cases {
+        assert_eq!(
+            b.status,
+            BasisStatus::Complete,
+            "{name}: {:?}",
+            b.unresolved
+        );
+        let n = b.modes.len().min(4);
+        assert!(n >= 2, "{name}");
+        let beta = |k: usize| b.modes[k].point.physical_coordinate();
+        let tolerance = |k: usize| {
+            let split = (0..b.modes.len())
+                .filter(|&m| m != k)
+                .map(|m| (beta(m) - beta(k)).norm())
+                .fold(f64::INFINITY, f64::min);
+            1e-9 + 1e-15 / (split * split)
+        };
+        for i in 0..n {
+            for j in 0..n {
+                let (a, c) = (&b.modes[i], &b.modes[j]);
+                let cross = a
+                    .field_integrals_with(c, &backend, &[FieldForm::Cross])
+                    .unwrap_or_else(|e| panic!("{name} {i},{j}: {e}"));
+                let closed: Complex = cross.values[0].iter().sum();
+                let sampled =
+                    modal_pairing_with(&backend, [a, c], registration, Default::default())
+                        .unwrap()
+                        .unconjugated_w_per_m;
+                let expected = if i == j { Complex::ONE } else { Complex::ZERO };
+                let tol = tolerance(i).max(tolerance(j));
+                assert!(
+                    (closed - expected).norm() < tol,
+                    "{name} {i},{j}: {closed} (tol {tol:.1e})"
+                );
+                assert!(
+                    (closed - sampled).norm() < tol,
+                    "{name} {i},{j}: closed vs sampled"
+                );
+            }
+        }
+        if *name == "twin" {
+            assert_eq!(b.groups.len(), 1, "the twin exercises a Löwdin group");
+        }
+    }
+}

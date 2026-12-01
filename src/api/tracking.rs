@@ -82,28 +82,7 @@ pub fn track_guided_basis(
     {
         return Err(GuidedTrackingError::InvalidStep);
     }
-    let backend = Scatter2::new();
-    let predictions: Vec<_> = previous
-        .modes
-        .iter()
-        .map(|mode| {
-            mode.guided_beta_sensitivity_with(
-                &backend,
-                &step.perturbation,
-                Default::default(),
-                Default::default(),
-            )
-            .and_then(|result| {
-                let prediction =
-                    mode.physical_coordinate().re + step.increment * result.beta_rate.re;
-                if prediction.is_finite() {
-                    Ok(prediction)
-                } else {
-                    Err(GuidedBetaError::NonFinite)
-                }
-            })
-        })
-        .collect();
+    let predictions = predict(previous, Some((&step.perturbation, step.increment)));
     let seeds = previous
         .is_complete()
         .then(|| {
@@ -119,6 +98,133 @@ pub fn track_guided_basis(
         step.window,
         seeds.as_deref(),
     )?;
+    let matching = match_with(
+        previous,
+        &basis,
+        &predictions,
+        step.registration,
+        step.minimum_overlap,
+        step.ambiguity_margin,
+        FieldRecoverySettings::default(),
+    )?;
+    Ok(GuidedTrackingResult {
+        basis,
+        used_local_correction,
+        predictions,
+        matches: matching.matches,
+        ambiguous: matching.ambiguous,
+        unmatched_destination: matching.unmatched_destination,
+        unmatched_source: matching.unmatched_source,
+    })
+}
+
+/// Each source mode's propagation constant predicted at the step, from its
+/// sensitivity along `step` (perturbation and increment); the source β
+/// itself without a step.
+fn predict(
+    previous: &GuidedBasis,
+    step: Option<(&GuidedPerturbation, f64)>,
+) -> Vec<Result<f64, GuidedBetaError>> {
+    let Some((perturbation, increment)) = step else {
+        return previous
+            .modes
+            .iter()
+            .map(|m| Ok(m.physical_coordinate().re))
+            .collect();
+    };
+    let backend = Scatter2::new();
+    previous
+        .modes
+        .iter()
+        .map(|mode| {
+            mode.guided_beta_sensitivity_with(
+                &backend,
+                perturbation,
+                Default::default(),
+                Default::default(),
+            )
+            .and_then(|result| {
+                let prediction = mode.physical_coordinate().re + increment * result.beta_rate.re;
+                if prediction.is_finite() {
+                    Ok(prediction)
+                } else {
+                    Err(GuidedBetaError::NonFinite)
+                }
+            })
+        })
+        .collect()
+}
+
+/// Overlap correspondences between two guided bases at one wavelength.
+#[derive(Debug)]
+pub struct GuidedBasisMatching {
+    /// Signed predictions in source order, with individual failure evidence.
+    pub predictions: Vec<Result<f64, GuidedBetaError>>,
+    pub matches: Vec<GuidedModeMatch>,
+    pub ambiguous: Vec<GuidedModeCluster>,
+    /// Destination indices without a plausible match.
+    pub unmatched_destination: Vec<usize>,
+    /// Source indices without a plausible match.
+    pub unmatched_source: Vec<usize>,
+}
+
+/// Match the modes of `next` to those of `previous` (one wavelength, one
+/// family and direction) by power overlap, breaking ties with each source
+/// mode's β predicted along `step` (perturbation and signed increment) when
+/// given. The correspondence rule is that of [`track_guided_basis`]: a
+/// one-to-one component of plausible pairs between complete bases is a
+/// match, anything else a cluster or unmatched. `settings` applies to every
+/// mode-field recovery in the overlaps (use k0-relative limits for
+/// micron-scale stacks).
+pub fn match_guided_bases(
+    previous: &GuidedBasis,
+    next: &GuidedBasis,
+    step: Option<(&GuidedPerturbation, f64)>,
+    registration: GuidedOverlapRegistration,
+    minimum_overlap: f64,
+    ambiguity_margin: f64,
+    settings: FieldRecoverySettings,
+) -> Result<GuidedBasisMatching, GuidedTrackingError> {
+    let (a, b) = (previous.request, next.request);
+    if !minimum_overlap.is_finite()
+        || minimum_overlap <= 0.0
+        || !ambiguity_margin.is_finite()
+        || ambiguity_margin < 0.0
+        || registration.origins_cm.iter().any(|v| !v.is_finite())
+        || step.is_some_and(|(p, inc)| !inc.is_finite() || p.wavelength_rate() != 0.0)
+        || a.family != b.family
+        || a.direction != b.direction
+        || (a.wavelength.as_centimetres() - b.wavelength.as_centimetres()).abs()
+            > 1e-12 * a.wavelength.as_centimetres()
+    {
+        return Err(GuidedTrackingError::InvalidStep);
+    }
+    let predictions = predict(previous, step);
+    let matching = match_with(
+        previous,
+        next,
+        &predictions,
+        registration,
+        minimum_overlap,
+        ambiguity_margin,
+        settings,
+    )?;
+    Ok(GuidedBasisMatching {
+        predictions,
+        ..matching
+    })
+}
+
+fn match_with(
+    previous: &GuidedBasis,
+    basis: &GuidedBasis,
+    predictions: &[Result<f64, GuidedBetaError>],
+    registration: GuidedOverlapRegistration,
+    minimum_overlap: f64,
+    ambiguity_margin: f64,
+    settings: FieldRecoverySettings,
+) -> Result<GuidedBasisMatching, GuidedTrackingError> {
+    let backend = Scatter2::new();
     let n = previous.modes.len();
     let m = basis.modes.len();
     let mut row_best = vec![0.0_f64; n];
@@ -130,15 +236,14 @@ pub fn track_guided_basis(
             .copied()
             .unwrap_or(a.physical_coordinate().re);
         for (j, b) in basis.modes.iter().enumerate() {
-            let pair =
-                guided_power_overlap_with(&backend, [a, b], step.registration, Default::default())
-                    .map_err(|error| GuidedTrackingError::Overlap {
-                        source_index: i,
-                        destination_index: j,
-                        error,
-                    })?;
+            let pair = guided_power_overlap_with(&backend, [a, b], registration, settings)
+                .map_err(|error| GuidedTrackingError::Overlap {
+                    source_index: i,
+                    destination_index: j,
+                    error,
+                })?;
             let overlap = pair.power_w_per_m.norm();
-            if overlap < step.minimum_overlap {
+            if overlap < minimum_overlap {
                 continue;
             }
             let beta = b.physical_coordinate().re;
@@ -159,8 +264,8 @@ pub fn track_guided_basis(
     let mut by_source = vec![Vec::new(); n];
     let mut by_destination = vec![Vec::new(); m];
     for (edge, score) in candidates {
-        if score + step.ambiguity_margin >= row_best[edge.source]
-            && score + step.ambiguity_margin >= col_best[edge.destination]
+        if score + ambiguity_margin >= row_best[edge.source]
+            && score + ambiguity_margin >= col_best[edge.destination]
         {
             by_source[edge.source].push(edge);
             by_destination[edge.destination].push(edge.source);
@@ -219,10 +324,8 @@ pub fn track_guided_basis(
         .enumerate()
         .filter_map(|(j, edges)| edges.is_empty().then_some(j))
         .collect();
-    Ok(GuidedTrackingResult {
-        basis,
-        used_local_correction,
-        predictions,
+    Ok(GuidedBasisMatching {
+        predictions: vec![],
         matches,
         ambiguous,
         unmatched_destination,

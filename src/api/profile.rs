@@ -27,7 +27,7 @@ pub struct ModalProfile {
     pub wavevectors: BranchSignature,
     pub polarisation: Polarisation,
     pub stack: ModeStack,
-    /// First interface at zero. In a two-half-space system this contains [0].
+    /// First interface at zero. In a two-half-space system this contains `[0]`.
     pub interfaces_cm: Vec<f64>,
     /// Same order as fields.sampling().positions(), including one-sided limits.
     pub depths_cm: Vec<f64>,

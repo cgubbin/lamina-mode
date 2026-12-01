@@ -338,7 +338,7 @@ fn a_region_coupling_te_and_tm_is_refused_for_one_polarisation() {
 /// Simpson's rule over uniformly spaced samples.
 fn simpson(values: &[f64], width: f64) -> f64 {
     let n = values.len() - 1;
-    assert!(n % 2 == 0);
+    assert!(n.is_multiple_of(2));
     let sum: f64 = values
         .iter()
         .enumerate()
