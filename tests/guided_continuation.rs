@@ -37,6 +37,8 @@ fn settings(radius: f64) -> BranchSettings {
 /// caller radius far wider than the ladder spacing, ends on the same-order
 /// mode of a fresh enumeration; the radius used comes from the ladder.
 #[test]
+// Both bases are indexed by the same order on purpose.
+#[allow(clippy::needless_range_loop)]
 fn every_mode_follows_its_branch_with_the_ladder_radius() {
     for family in [
         Polarisation::TransverseElectric,

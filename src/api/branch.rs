@@ -62,6 +62,11 @@ pub enum BranchFailure {
     /// than twice the minimum step.
     #[error("a declared exclusion ({reason:?}) lies within {distance} of the prediction")]
     SingularityTooClose { distance: f64, reason: String },
+    /// The predictor's estimated error at the accepted point exceeds a
+    /// quarter of the station radius, even at the smallest radius and step:
+    /// the root counted may not be the branch's own, so none is accepted.
+    #[error("predictor error {estimate} exceeds a quarter of radius {radius}: identity uncertain")]
+    PredictionUncertain { estimate: f64, radius: f64 },
 }
 
 /// Why the roots in a corrector region could not be counted.
@@ -238,7 +243,24 @@ impl ModePoint {
             let mut retries = settings.retries;
             while let Some(target) = pending.pop() {
                 let last = trace.points.last().unwrap();
-                match last.branch_step(backend.clone(), target, settings, radius, config) {
+                let step = target - control_value(last);
+                // Guard A: accept a counted root only while the predictor
+                // provably could not have reached a neighbour.
+                let outcome = last
+                    .branch_step(backend.clone(), target, settings, radius, config)
+                    .and_then(|(point, used, slope)| {
+                        match last.predictor_error(&point, backend.clone(), slope, step, &settings)
+                        {
+                            Some(estimate) if estimate > 0.25 * used => {
+                                Err(BranchFailure::PredictionUncertain {
+                                    estimate,
+                                    radius: used,
+                                })
+                            }
+                            _ => Ok((point, used)),
+                        }
+                    });
+                match outcome {
                     Ok((point, radius)) => {
                         trace.destinations.push(requested);
                         trace.radii.push(radius);
@@ -257,28 +279,46 @@ impl ModePoint {
                         });
                         return Ok(trace);
                     }
-                    Err(BranchFailure::RootCount { zeros, bounds }) if zeros > 1 => {
+                    Err(
+                        cause @ (BranchFailure::RootCount { .. }
+                        | BranchFailure::PredictionUncertain { .. }),
+                    ) if !matches!(cause, BranchFailure::RootCount { zeros, .. } if zeros <= 1) => {
                         let here = control_value(last);
                         let mid = here + (target - here) * 0.5;
                         let cannot_split = retries == 0
                             || mid == target
                             || mid == here
                             || (mid - here).abs() < settings.minimum_step;
-                        if 0.5 * radius < settings.minimum_step || cannot_split {
+                        let crowded = matches!(cause, BranchFailure::RootCount { .. });
+                        if (crowded && 0.5 * radius < settings.minimum_step) || cannot_split {
+                            let cause = match cause {
+                                BranchFailure::RootCount { zeros, bounds } => {
+                                    BranchFailure::NeighbourUnresolved {
+                                        radius,
+                                        zeros,
+                                        bounds,
+                                    }
+                                }
+                                other => other,
+                            };
                             trace.stop = Some(BranchStop {
                                 requested,
                                 attempted: target,
-                                cause: BranchFailure::NeighbourUnresolved {
-                                    radius,
-                                    zeros,
-                                    bounds,
-                                },
+                                cause,
                             });
                             return Ok(trace);
                         }
                         retries -= 1;
-                        trace.shrinks.push((target, zeros, bounds));
-                        radius *= 0.5;
+                        // A crowded chart needs a smaller radius and step; an
+                        // uncertain prediction needs only a smaller step (its
+                        // error falls as the step squared), since shrinking
+                        // the radius would tighten the bound it must meet.
+                        if let BranchFailure::RootCount { zeros, bounds } = cause {
+                            trace.shrinks.push((target, zeros, bounds));
+                            radius *= 0.5;
+                        } else {
+                            trace.retries.push((target, cause));
+                        }
                         pending.extend([target, mid]);
                     }
                     Err(cause) => {
@@ -315,7 +355,7 @@ impl ModePoint {
         s: BranchSettings,
         radius: f64,
         config: crate::refinement::ValidatedConfig,
-    ) -> Result<(Self, f64), BranchFailure>
+    ) -> Result<(Self, f64, Complex), BranchFailure>
     where
         B: Backend<p::J, ComplexPlane, Entries = E> + ModalDerivativeBackend + Clone,
         E: ProjectPlaneWaveModeDeterminant<Determinant = PlaneWaveDeterminant<p::J>>,
@@ -358,7 +398,31 @@ impl ModePoint {
             },
             config,
         )?;
-        Ok((point, radius))
+        Ok((point, radius, slope))
+    }
+
+    /// Guard A: the predictor's error at `next`, half the change of slope over
+    /// the step times the step, in the native chart (via the step's own
+    /// Δz/Δ(free coordinate)). `None` when it cannot be formed.
+    fn predictor_error<B>(
+        &self,
+        next: &Self,
+        backend: B,
+        slope: Complex,
+        step: f64,
+        s: &BranchSettings,
+    ) -> Option<f64>
+    where
+        B: ModalDerivativeBackend + Clone,
+    {
+        let control = match self.provenance().strategy() == Strategy::Propagation {
+            true => Control::K0,
+            false => Control::Beta,
+        };
+        let after = next.slope(backend, control, s).ok()?;
+        let free = (next.physical_coordinate() - self.physical_coordinate()).norm();
+        let native = (next.native_coordinate() - self.native_coordinate()).norm();
+        (free > 0.).then(|| 0.5 * (after - slope).norm() * step.abs() * native / free)
     }
 
     /// The rate of the free coordinate per unit of `control` at this point:
@@ -591,15 +655,31 @@ where
     if !basis.is_complete() || index >= basis.modes.len() {
         return Err(BranchFailure::InvalidRequest);
     }
-    basis.modes[index].continue_with(
-        backend,
-        targets,
-        BranchSettings {
-            radius: ladder_radius(basis, index, settings.radius),
-            ..settings
-        },
-    )
+    let radius = ladder_radius(basis, index, settings.radius);
+    // Guard B: a neighbour closer than the roots can be resolved (spike 2.4 of
+    // downstream-integration) cannot be told apart by any station.
+    let mode = &basis.modes[index];
+    let config = mode.config();
+    let z = mode.native_coordinate();
+    let precision = config.native_atol.max(config.native_rtol * z.norm());
+    if radius < RESOLUTION_FACTOR * precision {
+        return Err(BranchFailure::NeighbourUnresolved {
+            radius,
+            zeros: 2,
+            bounds: Rect {
+                x_min: z.re - 2. * radius,
+                x_max: z.re + 2. * radius,
+                y_min: z.im - 2. * radius,
+                y_max: z.im + 2. * radius,
+            },
+        });
+    }
+    mode.continue_with(backend, targets, BranchSettings { radius, ..settings })
 }
+
+/// A ladder radius below this multiple of the root's native precision is
+/// refused: neighbours that close cannot be separated by a station.
+pub const RESOLUTION_FACTOR: f64 = 1e3;
 
 /// Half the native-chart distance to the nearer ladder neighbour, capped.
 fn ladder_radius(basis: &GuidedBasis, index: usize, cap: f64) -> f64 {

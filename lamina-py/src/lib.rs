@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 mod basis;
+mod continuation;
 mod integrals;
 mod materials;
 mod pair;
@@ -188,6 +189,24 @@ impl NativeBasis {
             })
             .map_err(raise)?;
         json(&record)
+    }
+
+    /// Continue one mode over wavelengths (m) with the ladder radius, capped
+    /// by `radius` (native chart units), as JSON.
+    #[pyo3(signature = (mode_index, wavelengths_m, radius=1.0))]
+    fn continue_mode(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        wavelengths_m: Vec<f64>,
+        radius: f64,
+    ) -> PyResult<String> {
+        let result = py
+            .detach(|| {
+                continuation::continue_mode(&self.solved, mode_index, &wavelengths_m, radius)
+            })
+            .map_err(raise)?;
+        serde_json::to_string(&result).map_err(|e| SchemaError::new_err(e.to_string()))
     }
 
     /// The certified group index of one mode, serialised.

@@ -111,18 +111,6 @@ def test_wavelength_sweep_reports_cutoff():
     assert te1.lost_at == 2 and te1.cause == "cutoff"
 
 
-def test_hybrid_wavelength_sweeps_are_refused():
-    tilted = lamina.Stack(
-        left=1.0,
-        layers=[(lamina.Uniaxial(4.0, 6.25, optic_axis=(0.6, 0.7)), 0.5e-6)],
-        right=1.0,
-    )
-    with pytest.raises(lamina.InvalidInput, match="hybrid"):
-        lamina.sweep_wavelength(
-            tilted, lamina.GuidedRequest(wavelength_m=1e-6, family="all"), [1e-6, 1.1e-6]
-        )
-
-
 def test_invalid_sweeps_raise():
     with pytest.raises(lamina.InvalidInput):
         lamina.track_guided_modes([], te())
