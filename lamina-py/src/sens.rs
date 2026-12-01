@@ -1,7 +1,7 @@
 //! Guided-mode sensitivities and the certified group index, in SI.
 use crate::records::{self as rec};
 use crate::solve::{Failure, M_PER_CM, Solved, Z0_OHM, c2, k0_cm, point, sampling};
-use lamina_core::{Scatter2, Scatter4};
+use lamina_mode::core::{Scatter2, Scatter4};
 use lamina_mode::{
     Complex, ConstitutiveRate, GuidedFieldSample, GuidedObservationFrame, GuidedPerturbation,
     HybridFieldError, HybridPerturbation, ImplicitSlopeSettings, LocalDerivativeSettings,

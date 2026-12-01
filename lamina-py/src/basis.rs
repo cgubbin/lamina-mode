@@ -1,13 +1,13 @@
 //! Complete modal bases in a β window and their pairings, in SI.
 use crate::records::{self as rec, Rect2};
 use crate::solve::{Failure, M_PER_CM, Z0_OHM, assumption, c2, finite_positive, normalise_stack};
-use lamina_core::Scatter2;
+use lamina_mode::core::Scatter2;
+use lamina_mode::units::Length;
 use lamina_mode::{
     Absent, BasisFieldError, BasisLimit, BasisScope, ExteriorSheet, GuidedOverlapRegistration,
     ModalBasisError, ModalBasisRequest, ModalWindow, Normalisation, PairingError, Rect,
     SignReference, WindowError,
 };
-use lamina_units::Length;
 use std::f64::consts::TAU;
 
 /// A solved basis with its record.

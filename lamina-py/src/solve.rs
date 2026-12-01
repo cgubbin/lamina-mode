@@ -1,15 +1,15 @@
 //! Adapter between the SI records and lamina-mode's internal cm^-1 units.
 use crate::records::{self as rec, C2};
-use lamina_core::{
+use lamina_mode::core::{
     ConstitutiveClass, ExteriorSampling, FieldSampling, LayerSampling, Pml, Polarisation, Scatter2,
     Scatter4, StretchProfile, Termination, Wall, WallKind, stack::StackBuilder,
 };
+use lamina_mode::units::{Length, LengthUnit};
 use lamina_mode::{
     AnalyticAssumption, Complex, FieldRecoverySettings, GuidedDirection, GuidedLimit, GuidedWindow,
     HybridPhaseReference, ImplicitSlopeRequest, ImplicitSlopeSettings, LocalAnalyticityAssumption,
     LocalDerivativeSettings, ModeFamily, ModeLabel, ModeStack, PhysicalParameter, RefinementConfig,
 };
-use lamina_units::{Length, LengthUnit};
 use std::f64::consts::TAU;
 
 /// Metres per centimetre.
@@ -624,8 +624,8 @@ fn degenerate_groups(beta: &[f64], gap: f64) -> Vec<Option<usize>> {
 }
 
 fn enumeration_failure(e: lamina_mode::EnumerationError) -> Failure {
-    use lamina_core::{ConstitutiveError, StackRegion};
     use lamina_mode::EnumerationError as E;
+    use lamina_mode::core::{ConstitutiveError, StackRegion};
     match e {
         E::Constitutive(ConstitutiveError::Unsupported {
             region: region @ (StackRegion::LeftExterior | StackRegion::RightExterior),
@@ -937,7 +937,7 @@ pub fn profile(
             "sample count changed during recovery".into(),
         ));
     }
-    let split = |v: &lamina_core::VectorField<Complex, ndarray::Ix1>, scale: f64| {
+    let split = |v: &lamina_mode::core::VectorField<Complex, ndarray::Ix1>, scale: f64| {
         let (x, y, z) = (v.x(), v.y(), v.z());
         let re = (0..x.len())
             .map(|i| [x[i].re * scale, y[i].re * scale, z[i].re * scale])

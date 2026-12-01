@@ -7,17 +7,17 @@
 //! principal-axis tensor material.
 use crate::records::{self as rec, C2};
 use crate::solve::{Failure, M_PER_CM};
-use lamina_core::{
+use lamina_mode::core::{
     AnalyticalMaterialHandle, AnalyticalTensorMaterialHandle, ComplexScalar, Constant,
     DerivativeOrder, DifferentiableMaterial, DifferentiableMeromorphicMaterial, Material,
     MeromorphicMaterial, Rotation, Sampled,
 };
-use lamina_materials::{
+use lamina_mode::materials::{
     ConstantTensor, DrudeLorentz, Extrapolation, Lorentz, LorentzOscillator, PrincipalAxes,
     Sellmeier, Tabulated,
 };
+use lamina_mode::units::VacuumAngularWavenumber;
 use lamina_mode::{Complex, Region};
-use lamina_units::VacuumAngularWavenumber;
 use std::f64::consts::TAU;
 
 /// A scalar model in lamina-core's units (k0 in cm^-1).
@@ -171,9 +171,9 @@ pub fn sellmeier_model(spec: &rec::Sellmeier) -> Result<Sellmeier<f64>, Failure>
         .terms
         .iter()
         .map(|t| {
-            lamina_materials::SellmeierTerm::from_wavelength_pole(
+            lamina_mode::materials::SellmeierTerm::from_wavelength_pole(
                 t.coefficient,
-                lamina_units::Wavelength::centimetres(t.pole_wavelength_m / M_PER_CM),
+                lamina_mode::units::Wavelength::centimetres(t.pole_wavelength_m / M_PER_CM),
             )
         })
         .collect::<Result<Vec<_>, _>>()
@@ -239,7 +239,7 @@ pub fn model(name: &str, m: &rec::ScalarModel, wavelength_m: f64) -> Result<Mode
             let tabulated = Tabulated::new(k0_cm.into(), values.into(), Extrapolation::Reject)
                 .map_err(|e| Failure::Invalid(format!("{name}: tabulated model: {e:?}")))?;
             let epsilon: Complex = tabulated
-                .relative_permittivity(lamina_core::Scalar(TAU / (wavelength_m / M_PER_CM)));
+                .relative_permittivity(lamina_mode::core::Scalar(TAU / (wavelength_m / M_PER_CM)));
             if !(epsilon.re.is_finite() && epsilon.im.is_finite()) {
                 return Err(Failure::Invalid(format!(
                     "{name}: the operating wavelength lies outside the tabulated range"
@@ -355,7 +355,7 @@ pub fn stack_frame(
     m: &rec::Material,
     wavelength_m: f64,
 ) -> Result<[[[Complex; 3]; 3]; 2], Failure> {
-    let k0 = lamina_core::Scalar(TAU / (wavelength_m / M_PER_CM));
+    let k0 = lamina_mode::core::Scalar(TAU / (wavelength_m / M_PER_CM));
     let values = |s: &rec::ScalarModel| -> Result<[Complex; 2], Failure> {
         let model = model(name, s, wavelength_m)?;
         Ok([

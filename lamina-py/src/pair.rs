@@ -5,7 +5,7 @@ use crate::solve::{
     DISPERSIVE_ASSUMPTION, Failure, M_PER_CM, Solved, Z0_OHM, assumption, c2, point,
     recovery_settings, scalar_only,
 };
-use lamina_core::Scatter2;
+use lamina_mode::core::Scatter2;
 use lamina_mode::{
     Complex, ConstitutiveRate, GuidedCouplingError, GuidedOverlapDerivativeError,
     GuidedOverlapError, GuidedOverlapRegistration, GuidedPerturbation, GuidedProjectionError,

@@ -1,0 +1,12 @@
+# Gate for the `crate-surface` capability: a downstream crate whose only
+# dependency is lamina-mode. Not a workspace member; built by `just downstream`.
+[package]
+name = "lamina-mode-downstream-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lamina-mode = { path = "../.." }
+
+[workspace]

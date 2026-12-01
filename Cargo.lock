@@ -183,10 +183,7 @@ dependencies = [
 name = "lamina-py"
 version = "0.2.1"
 dependencies = [
- "lamina-core",
- "lamina-materials",
  "lamina-mode",
- "lamina-units",
  "ndarray",
  "pyo3",
  "serde",

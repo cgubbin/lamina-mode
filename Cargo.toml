@@ -2,7 +2,7 @@
 name = "lamina-mode"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 description = "Modes of planar multilayers, with numerical evidence, fields and sensitivities"
 license = "MIT OR Apache-2.0"
 authors = ["Christopher R. Gubbin <cgubbin@gmail.com>"]
@@ -22,6 +22,7 @@ argloc = { version = "0.3.4", path = "../argloc" }
 
 lamina-core = { version = "0.2.0", path = "../lamina-core" }
 lamina-units = { version = "0.1.1", path = "../lamina-units" }
+lamina-materials = { version = "0.2.0", path = "../lamina-materials", optional = true }
 nalgebra = "0.33.3"
 ndarray = "0.17.2"
 num-traits = "0.2.19"
@@ -29,10 +30,16 @@ num-traits = "0.2.19"
 thiserror = "2.0.20"
 
 [dev-dependencies]
+# Also a dev-dependency so the test suite builds with --no-default-features.
 lamina-materials = { version = "0.2.0", path = "../lamina-materials" }
 approx = "0.5.1"
 num-complex = "0.4.6"
 
+
+[features]
+default = ["materials"]
+# Re-export lamina-materials as `lamina_mode::materials`.
+materials = ["dep:lamina-materials"]
 
 [profile.dev]
 debug = true
