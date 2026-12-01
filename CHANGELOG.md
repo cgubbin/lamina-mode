@@ -4,20 +4,7 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
-## Unreleased
-
-Behaviour change in continuation (`search-robustness` N4 and N5). It applies only where a trace was refused before:
-
-- **`BranchSettings.radius` is now a maximum.**
-  - At frequency stations, the radius is capped at half the distance to the nearest declared exclusion or hole. Below the minimum step the station is refused with `SingularityTooClose`.
-  - Holes cut from a tiled source box stay declared along the trace.
-- **A crowded corrector chart no longer stops a trace.** It halves the working radius for the rest of the trace and subdivides the step. It stops with `NeighbourUnresolved` only below the minimum step. The accepted "every chart crowded" behaviour changes from a stop to a continuation on the branch.
-- **Guard against the wrong root.** A counted root is accepted only when the predictor's estimated error is within a quarter of the station radius. Otherwise the step is subdivided, and the trace stops with `PredictionUncertain` at the minimum step.
-- **`BranchTrace` records** `radii` (per accepted point) and `shrinks`, which `near_degenerate()` includes.
-- **`continue_guided_mode(basis, index, backend, targets, settings)`** continues a mode of a complete guided basis. The largest radius is half the distance to its certified ladder neighbours. A neighbour closer than 1e3 times the root's precision is refused with `NeighbourUnresolved`.
-- **Python: `GuidedBasis.continue_mode(index, wavelengths_m)`** returns a `ModeContinuation` with a typed stop. Modes of the coupled channel cannot be continued yet (`coupled-channel-workflows` B2).
-
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-01)
 
 Shared conventions: none changed. Guided profiles stay at unit power and
 modal-basis modes at unit unconjugated self-pairing; sampling on an interface
@@ -76,6 +63,19 @@ Documented limits:
   unresolvable pair leaves the basis incomplete.
 - `continue_with` is not bound in Python until continuation has a default
   radius.
+
+Continuation:
+
+Behaviour change in continuation (`search-robustness` N4 and N5). It applies only where a trace was refused before:
+
+- **`BranchSettings.radius` is now a maximum.**
+  - At frequency stations, the radius is capped at half the distance to the nearest declared exclusion or hole. Below the minimum step the station is refused with `SingularityTooClose`.
+  - Holes cut from a tiled source box stay declared along the trace.
+- **A crowded corrector chart no longer stops a trace.** It halves the working radius for the rest of the trace and subdivides the step. It stops with `NeighbourUnresolved` only below the minimum step. The accepted "every chart crowded" behaviour changes from a stop to a continuation on the branch.
+- **Guard against the wrong root.** A counted root is accepted only when the predictor's estimated error is within a quarter of the station radius. Otherwise the step is subdivided, and the trace stops with `PredictionUncertain` at the minimum step.
+- **`BranchTrace` records** `radii` (per accepted point) and `shrinks`, which `near_degenerate()` includes.
+- **`continue_guided_mode(basis, index, backend, targets, settings)`** continues a mode of a complete guided basis. The largest radius is half the distance to its certified ladder neighbours. A neighbour closer than 1e3 times the root's precision is refused with `NeighbourUnresolved`.
+- **Python: `GuidedBasis.continue_mode(index, wavelengths_m)`** returns a `ModeContinuation` with a typed stop. Modes of the coupled channel cannot be continued yet (`coupled-channel-workflows` B2).
 
 ## 0.2.2 (2026-11-30)
 
