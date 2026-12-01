@@ -48,6 +48,25 @@ pub enum BranchFailure {
     },
     #[error("the roots in the corrector region could not be counted ({0:?})")]
     Uncounted(RootCountFailure),
+    /// A crowded corrector region still holds several roots at the smallest
+    /// radius allowed (the minimum step): the branch's neighbour cannot be
+    /// separated from it, so no root is accepted.
+    #[error("{zeros} roots remain within radius {radius} of the prediction: neighbour unresolved")]
+    NeighbourUnresolved {
+        /// The smallest radius tried, in the station's native chart.
+        radius: f64,
+        zeros: usize,
+        bounds: Rect<f64>,
+    },
+    /// A declared singularity or exclusion lies closer to the prediction
+    /// than twice the minimum step.
+    #[error("a declared exclusion ({reason:?}) lies within {distance} of the prediction")]
+    SingularityTooClose { distance: f64, reason: String },
+    /// The predictor's estimated error at the accepted point exceeds a
+    /// quarter of the station radius, even at the smallest radius and step:
+    /// the root counted may not be the branch's own, so none is accepted.
+    #[error("predictor error {estimate} exceeds a quarter of radius {radius}: identity uncertain")]
+    PredictionUncertain { estimate: f64, radius: f64 },
 }
 
 /// Why the roots in a corrector region could not be counted.
@@ -64,19 +83,51 @@ impl BranchTrace {
     /// Refused steps and the stop whose corrector region held several roots:
     /// near-degenerate neighbours of the branch, as (attempted control
     /// coordinate, root count, region in the native chart).
+    ///
+    /// Charts that were crowded and then shrunk to one root (see
+    /// [`BranchTrace::shrinks`]) are included.
     pub fn near_degenerate(&self) -> Vec<(f64, usize, Rect<f64>)> {
         self.retries
             .iter()
             .map(|(at, cause)| (*at, cause))
             .chain(self.stop.iter().map(|stop| (stop.attempted, &stop.cause)))
             .filter_map(|(at, cause)| match cause {
-                BranchFailure::RootCount { zeros, bounds } if *zeros > 1 => {
+                BranchFailure::RootCount { zeros, bounds }
+                | BranchFailure::NeighbourUnresolved { zeros, bounds, .. }
+                    if *zeros > 1 =>
+                {
                     Some((at, *zeros, *bounds))
                 }
                 _ => None,
             })
+            .chain(self.shrinks.iter().copied())
             .collect()
     }
+}
+
+/// The two members of an isotropic exterior's pair: equal up to round-off.
+pub(super) fn same_wave(p: &[Complex; 2]) -> bool {
+    (p[0] - p[1]).norm() <= 1e-12 * p[0].norm().max(p[1].norm())
+}
+
+/// The open exteriors' κ: the scalar of a TE or TM point, or the shared member
+/// of an isotropic exterior's pair on the coupled channel.
+fn isotropic_exteriors(signature: &BranchSignature) -> Option<[Complex; 2]> {
+    let side = |scalar: Option<Complex>, pair: Option<[Complex; 2]>| {
+        scalar.or(pair.filter(same_wave).map(|p| p[0]))
+    };
+    Some([
+        side(signature.left, signature.pairs[0])?,
+        side(signature.right, signature.pairs[1])?,
+    ])
+}
+
+/// Distance from `z` to the rectangle `r` (zero inside it).
+fn distance_to(z: Complex, r: crate::conformal::ConformalRegion<f64>) -> f64 {
+    let ((x0, x1), (y0, y1)) = (r.real_bounds(), r.imaginary_bounds());
+    let dx = (x0 - z.re).max(z.re - x1).max(0.);
+    let dy = (y0 - z.im).max(z.im - y1).max(0.);
+    dx.hypot(dy)
 }
 
 /// Require the corrector region to hold exactly one root.
@@ -110,6 +161,13 @@ pub struct BranchTrace {
     pub destinations: Vec<f64>,
     /// Failed attempted coordinates and causes for intervals later subdivided.
     pub retries: Vec<(f64, BranchFailure)>,
+    /// The station radius used for each accepted point after the seed, in
+    /// the station's native chart: the caller's largest radius, capped near
+    /// declared singularities and halved while the chart was crowded.
+    pub radii: Vec<f64>,
+    /// Crowded charts that were shrunk until they held one root: (attempted
+    /// control coordinate, root count, region in the native chart).
+    pub shrinks: Vec<(f64, usize, Rect<f64>)>,
     pub stop: Option<BranchStop>,
 }
 
@@ -188,17 +246,97 @@ impl ModePoint {
             points: vec![self.clone()],
             destinations: vec![],
             retries: vec![],
+            radii: vec![],
+            shrinks: vec![],
             stop: None,
         };
+        // N5: the working radius, halved (for the rest of the trace) whenever a
+        // chart is crowded. The crowded step is also subdivided, so the
+        // prediction error (quadratic in the step) falls faster than the
+        // radius and the one root then counted is the branch's own.
+        let mut radius = settings.radius;
         for &requested in targets {
             let mut pending = vec![requested];
             let mut retries = settings.retries;
             while let Some(target) = pending.pop() {
                 let last = trace.points.last().unwrap();
-                match last.branch_step(backend.clone(), target, settings, config) {
-                    Ok(point) => {
+                let step = target - control_value(last);
+                // Guard A: accept a counted root only while the predictor
+                // provably could not have reached a neighbour.
+                let outcome = last
+                    .branch_step(backend.clone(), target, settings, radius, config)
+                    .and_then(|(point, used, slope)| {
+                        match last.predictor_error(&point, backend.clone(), slope, step, &settings)
+                        {
+                            Some(estimate) if estimate > 0.25 * used => {
+                                Err(BranchFailure::PredictionUncertain {
+                                    estimate,
+                                    radius: used,
+                                })
+                            }
+                            _ => Ok((point, used)),
+                        }
+                    });
+                match outcome {
+                    Ok((point, radius)) => {
                         trace.destinations.push(requested);
+                        trace.radii.push(radius);
                         trace.points.push(point)
+                    }
+                    // Neither a smaller step nor a smaller chart separates
+                    // these: stop rather than spend the retries.
+                    Err(
+                        cause @ (BranchFailure::NeighbourUnresolved { .. }
+                        | BranchFailure::SingularityTooClose { .. }),
+                    ) => {
+                        trace.stop = Some(BranchStop {
+                            requested,
+                            attempted: target,
+                            cause,
+                        });
+                        return Ok(trace);
+                    }
+                    Err(
+                        cause @ (BranchFailure::RootCount { .. }
+                        | BranchFailure::PredictionUncertain { .. }),
+                    ) if !matches!(cause, BranchFailure::RootCount { zeros, .. } if zeros <= 1) => {
+                        let here = control_value(last);
+                        let mid = here + (target - here) * 0.5;
+                        let cannot_split = retries == 0
+                            || mid == target
+                            || mid == here
+                            || (mid - here).abs() < settings.minimum_step;
+                        let crowded = matches!(cause, BranchFailure::RootCount { .. });
+                        if (crowded && 0.5 * radius < settings.minimum_step) || cannot_split {
+                            let cause = match cause {
+                                BranchFailure::RootCount { zeros, bounds } => {
+                                    BranchFailure::NeighbourUnresolved {
+                                        radius,
+                                        zeros,
+                                        bounds,
+                                    }
+                                }
+                                other => other,
+                            };
+                            trace.stop = Some(BranchStop {
+                                requested,
+                                attempted: target,
+                                cause,
+                            });
+                            return Ok(trace);
+                        }
+                        retries -= 1;
+                        // A crowded chart needs a smaller radius and step; an
+                        // uncertain prediction needs only a smaller step (its
+                        // error falls as the step squared), since shrinking
+                        // the radius would tighten the bound it must meet.
+                        if let BranchFailure::RootCount { zeros, bounds } = cause {
+                            trace.shrinks.push((target, zeros, bounds));
+                            radius *= 0.5;
+                        } else {
+                            trace.retries.push((target, cause));
+                        }
+                        pending.extend([target, mid]);
                     }
                     Err(cause) => {
                         let here = control_value(last);
@@ -224,13 +362,17 @@ impl ModePoint {
         }
         Ok(trace)
     }
+    /// One step to `target` with station radius `radius`, capped at half the
+    /// distance to the nearest declared exclusion (frequency stations).
+    /// Returns the accepted point and the radius used.
     fn branch_step<B, E>(
         &self,
         backend: B,
         target: f64,
         s: BranchSettings,
+        radius: f64,
         config: crate::refinement::ValidatedConfig,
-    ) -> Result<Self, BranchFailure>
+    ) -> Result<(Self, f64, Complex), BranchFailure>
     where
         B: Backend<p::J, ComplexPlane, Entries = E> + ModalDerivativeBackend + Clone,
         E: ProjectPlaneWaveModeDeterminant<Determinant = PlaneWaveDeterminant<p::J>>,
@@ -239,18 +381,72 @@ impl ModePoint {
         let control = if spatial { Control::K0 } else { Control::Beta };
         let slope = self.slope(backend.clone(), control, &s)?;
         let prediction = self.physical_coordinate() + slope * (target - control_value(self));
-        self.station(
+        let mut radius = radius;
+        // N4: frequency stations stay clear of declared exclusions in k0,
+        // whether declared directly or cut as holes from a tiled box.
+        if !spatial
+            && let Some(frequency) = self.provenance().frequency()
+            && let Some((distance, reason)) = frequency
+                .exclusions
+                .iter()
+                .chain(&frequency.holes)
+                .map(|e| {
+                    (
+                        distance_to(prediction, e.region.bounds()),
+                        format!("{:?}", e.reason),
+                    )
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            if 0.5 * distance < s.minimum_step {
+                return Err(BranchFailure::SingularityTooClose { distance, reason });
+            }
+            radius = radius.min(0.5 * distance);
+        }
+        let point = self.station(
             backend,
             Station {
                 control,
                 target,
                 prediction,
-                radius: s.radius,
+                radius,
                 frequency: None,
                 domain_assumption: s.domain_assumption,
             },
             config,
-        )
+        )?;
+        Ok((point, radius, slope))
+    }
+
+    /// Guard A: the predictor's error at `next`, half the change of slope over
+    /// the step times the step, in the native chart (via the step's own
+    /// Δz/Δ(free coordinate)). `None` when it cannot be formed.
+    fn predictor_error<B>(
+        &self,
+        next: &Self,
+        backend: B,
+        slope: Complex,
+        step: f64,
+        s: &BranchSettings,
+    ) -> Option<f64>
+    where
+        B: ModalDerivativeBackend + Clone,
+    {
+        let control = match self.provenance().strategy() == Strategy::Propagation {
+            true => Control::K0,
+            false => Control::Beta,
+        };
+        let after = next.slope(backend, control, s).ok()?;
+        let error = 0.5 * (after - slope).norm() * step.abs();
+        let conformal = |p: &Self| p.provenance().coordinate_kind() == CoordinateKind::Conformal;
+        if conformal(self) && conformal(next) {
+            let free = (next.physical_coordinate() - self.physical_coordinate()).norm();
+            let native = (next.native_coordinate() - self.native_coordinate()).norm();
+            return (free > 0.).then(|| error * native / free);
+        }
+        // A seed of the coupled β-plane count (native coordinate β) and a
+        // station point (native z): convert with the chart's dz/dβ.
+        Some(error * chart_scale(next)?)
     }
 
     /// The rate of the free coordinate per unit of `control` at this point:
@@ -316,10 +512,22 @@ impl ModePoint {
         };
         let old = self.signature().map_err(|_| BranchFailure::Exterior)?;
         let stack = provenance.stack();
+        // The coupled channel (B2) continues isotropic open exteriors, whose two
+        // waves share either scalar channel's κ; its stations solve on the
+        // coupled in-plane chart only.
+        let coupled = provenance.polarisation().is_none();
+        if coupled
+            && (!spatial
+                || [stack.left_exterior(), stack.right_exterior()]
+                    .iter()
+                    .any(|m| m.scalar().is_none()))
+        {
+            return Err(BranchFailure::InvalidRequest);
+        }
         let pol = provenance
             .polarisation()
-            .ok_or(BranchFailure::InvalidRequest)?;
-        let [left, right] = old.open_exteriors().ok_or(BranchFailure::Exterior)?;
+            .unwrap_or(lamina_core::Polarisation::TransverseElectric);
+        let [left, right] = isotropic_exteriors(old).ok_or(BranchFailure::Exterior)?;
         // Continue each accepted root along the physical predictor segment.
         // The caller declares a regular neighbourhood covering these steps.
         let continue_root = |mut r: Complex, region, mat| {
@@ -355,7 +563,9 @@ impl ModePoint {
                 .map(|f| FrequencyStation {
                     continuation: f.continuation,
                     exterior_assumption: f.exterior_assumption,
-                    exclusions: f.exclusions.clone(),
+                    // Holes cut from the source box stay declared along the
+                    // trace, so later stations keep clear of them (N4).
+                    exclusions: f.exclusions.iter().chain(&f.holes).cloned().collect(),
                 })
                 .or(frequency.cloned())
                 .ok_or(BranchFailure::InvalidRequest)?;
@@ -417,8 +627,13 @@ impl ModePoint {
                 coordinate: prediction,
             };
             if spatial {
-                let problem = p::InPlaneProblem::in_plane(stack.clone(), target, pol, backend)
-                    .map_err(|e| fail(e.to_string()))?;
+                let problem = p::InPlaneProblem::in_plane(
+                    stack.clone(),
+                    target,
+                    provenance.channel(),
+                    backend,
+                )
+                .map_err(|e| fail(e.to_string()))?;
                 let domain = problem
                     .domain(bounds, selection, Default::default(), domain_assumption)
                     .map_err(|e| fail(e.to_string()))?;
@@ -455,4 +670,102 @@ impl ModePoint {
             signature: Ok(signature),
         })
     }
+}
+
+/// Continue mode `index` of a complete guided basis over strictly monotone
+/// control targets (k0 in cm⁻¹ for guided points), as
+/// [`ModePoint::continue_with`], with a largest station radius taken from the
+/// certified ladder: half the smaller native-chart distance from the mode to
+/// its neighbours above and below in `basis`, capped by `settings.radius`. A
+/// mode without a neighbour on one side uses the other; a one-mode basis uses
+/// `settings.radius`. Crowded stations then shrink further (N5).
+///
+/// An incomplete basis is refused with [`BranchFailure::InvalidRequest`]: its
+/// ladder, and so the distance to the neighbours, is not certified.
+pub fn continue_guided_mode<B, E>(
+    basis: &GuidedBasis,
+    index: usize,
+    backend: B,
+    targets: &[f64],
+    settings: BranchSettings,
+) -> Result<BranchTrace, BranchFailure>
+where
+    B: Backend<p::J, ComplexPlane, Entries = E> + ModalDerivativeBackend + Clone,
+    E: ProjectPlaneWaveModeDeterminant<Determinant = PlaneWaveDeterminant<p::J>>,
+{
+    if !basis.is_complete() || index >= basis.modes.len() {
+        return Err(BranchFailure::InvalidRequest);
+    }
+    // The coupled channel continues isotropic open exteriors only (B2).
+    let stack = basis.modes[index].provenance().stack().clone();
+    if basis.modes[index].provenance().polarisation().is_none()
+        && [stack.left_exterior(), stack.right_exterior()]
+            .iter()
+            .any(|m| m.scalar().is_none())
+    {
+        return Err(BranchFailure::InvalidRequest);
+    }
+    let radius = ladder_radius(basis, index, settings.radius);
+    // Guard B: a neighbour closer than the roots can be resolved (spike 2.4 of
+    // downstream-integration) cannot be told apart by any station.
+    let mode = &basis.modes[index];
+    let config = mode.config();
+    let z = mode.native_coordinate();
+    // The root's precision in its native coordinate, in the station chart's units
+    // (β-plane points of the coupled count convert with dz/dβ).
+    let precision = config.native_atol.max(config.native_rtol * z.norm())
+        * match mode.provenance().coordinate_kind() == CoordinateKind::Conformal {
+            true => 1.,
+            false => chart_scale(mode).unwrap_or(1.),
+        };
+    if radius < RESOLUTION_FACTOR * precision {
+        return Err(BranchFailure::NeighbourUnresolved {
+            radius,
+            zeros: 2,
+            bounds: Rect {
+                x_min: z.re - 2. * radius,
+                x_max: z.re + 2. * radius,
+                y_min: z.im - 2. * radius,
+                y_max: z.im + 2. * radius,
+            },
+        });
+    }
+    mode.continue_with(backend, targets, BranchSettings { radius, ..settings })
+}
+
+/// A ladder radius below this multiple of the root's native precision is
+/// refused: neighbours that close cannot be separated by a station.
+pub const RESOLUTION_FACTOR: f64 = 1e3;
+
+/// |dz/dβ| of the in-plane chart z = ln((κ_l + κ_r)/(2ik0)) at a point with
+/// isotropic open exteriors: |Σ β/κ| / |κ_l + κ_r|.
+fn chart_scale(point: &ModePoint) -> Option<f64> {
+    let [l, r] = point.signature().ok().and_then(isotropic_exteriors)?;
+    let b = point.physical_coordinate();
+    Some(((b / l + b / r).norm() / (l + r).norm()).max(f64::MIN_POSITIVE))
+}
+
+/// Half the station-chart distance to the nearer ladder neighbour, capped.
+/// Points found on the conformal chart measure it in their native coordinate.
+/// Points of the coupled β-plane count (native coordinate β) convert the β
+/// distance to the station's chart z = ln((κ_l + κ_r)/(2ik0)): Δz ≈ Δβ |Σ β/κ| /
+/// |κ_l + κ_r|.
+fn ladder_radius(basis: &GuidedBasis, index: usize, cap: f64) -> f64 {
+    let mode = &basis.modes[index];
+    let conformal = mode.provenance().coordinate_kind() == CoordinateKind::Conformal;
+    let scale = match conformal {
+        true => 1.,
+        false => chart_scale(mode).unwrap_or(1.),
+    };
+    let at = |m: &ModePoint| match conformal {
+        true => m.native_coordinate(),
+        false => m.physical_coordinate(),
+    };
+    let z = at(mode);
+    [index.checked_sub(1), Some(index + 1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| basis.modes.get(j))
+        .map(|m| 0.5 * scale * (at(m) - z).norm())
+        .fold(cap, f64::min)
 }

@@ -165,17 +165,52 @@ fn refuses_a_corrector_region_holding_neighbouring_roots() {
     assert!(crowded.iter().all(|&(_, zeros, _)| zeros > 1));
 }
 
-/// A chart radius wider than the ladder spacing at every step: the
-/// continuation stops on a region holding several roots rather than
-/// accepting any of them.
+/// A chart radius wider than the ladder spacing at every step (N5): each
+/// crowded chart halves the working radius and the step is subdivided, so the
+/// continuation proceeds on the branch instead of stopping, ending on the same
+/// root as a fine continuation, with every shrink recorded.
 #[test]
-fn stops_when_every_corrector_region_is_crowded() {
-    let (trace, _) = hbn_ladder(0.5, 1);
+fn shrinks_when_every_corrector_region_is_crowded() {
+    let (fine, reference) = hbn_ladder(0.002, 100);
+    assert!(fine.stop.is_none(), "{:?}", fine.stop);
+    let (trace, end) = hbn_ladder(0.5, 1);
+    assert!(trace.stop.is_none(), "{:?}", trace.stop);
+    assert!(
+        (end - reference).norm() < 1e-9 * reference.norm(),
+        "continued to {end}, the branch is at {reference}"
+    );
+    assert!(!trace.shrinks.is_empty());
+    assert!(trace.shrinks.iter().all(|&(_, zeros, _)| zeros > 1));
+    assert!(trace.radii.iter().all(|&r| r < 0.5));
+    assert_eq!(trace.radii.len(), trace.points.len() - 1);
+}
+
+/// Roots that no chart above the minimum step separates: the continuation
+/// stops with `NeighbourUnresolved` and accepts no point on a neighbour.
+#[test]
+fn stops_when_neighbours_cannot_be_separated() {
+    use hbn_support::*;
+    let stack = hbn_film(hbn(0.0, 0.0), 100.0);
+    let seed = root(&stack, 1371.0, 15.44 * k0_of(1371.0), 0.01);
+    let trace = seed
+        .continue_with(
+            Scatter2::new(),
+            &[k0_of(1372.0)],
+            BranchSettings {
+                radius: 0.5,
+                // A minimum step above the ladder spacing (about 0.1 on the
+                // chart): the radius cannot shrink far enough.
+                minimum_step: 0.3,
+                retries: 60,
+                refinement: seed.config(),
+                ..settings()
+            },
+        )
+        .unwrap();
     assert_eq!(trace.points.len(), 1);
-    assert!(!trace.near_degenerate().is_empty());
     let stop = trace.stop.unwrap();
     assert!(
-        matches!(stop.cause, BranchFailure::RootCount { zeros, .. } if zeros > 1),
+        matches!(stop.cause, BranchFailure::NeighbourUnresolved { zeros, .. } if zeros > 1),
         "{:?}",
         stop.cause
     );

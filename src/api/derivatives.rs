@@ -126,8 +126,9 @@ pub enum LocalDerivativeFailure {
     Evaluation(#[source] Diagnostic),
     #[error("physical derivative contains non-finite components")]
     NonFinite,
-    /// k0 and β partials continue a scalar channel's exterior branch.
-    #[error("k0 and β partials need a TE or TM channel")]
+    /// k0 and β partials on the coupled channel need isotropic open
+    /// exteriors (anisotropic exteriors follow their selections).
+    #[error("k0 and β partials on the coupled channel need isotropic open exteriors")]
     CoupledChannel,
 }
 
@@ -494,12 +495,36 @@ impl ModePoint {
             (StackRegion::LeftExterior, stack.left_exterior()),
             (StackRegion::RightExterior, stack.right_exterior()),
         ];
-        let references = signature.exteriors();
-        // The branch relation below is a scalar channel's.
+        // The branch relation below is a scalar channel's. On the coupled
+        // channel an isotropic exterior's two outgoing waves share it, so its
+        // κ and rate are those of either scalar channel, entered as a pair
+        // (coupled-channel-workflows B2, isotropic exteriors).
+        let coupled = self.provenance().polarisation().is_none();
+        let references = if coupled {
+            let isotropic = |side: usize, material: &Region| {
+                let scalar = signature.exteriors()[side];
+                let pair = signature.pairs[side]
+                    .filter(super::branch::same_wave)
+                    .map(|p| p[0]);
+                match (scalar.or(pair), signature.pairs[side]) {
+                    // An unequal pair is an anisotropic exterior's.
+                    (_, Some(p)) if !super::branch::same_wave(&p) => {
+                        Err(LocalDerivativeFailure::CoupledChannel)
+                    }
+                    (Some(_), _) if material.scalar().is_none() => {
+                        Err(LocalDerivativeFailure::CoupledChannel)
+                    }
+                    (reference, _) => Ok(reference),
+                }
+            };
+            [isotropic(0, exteriors[0].1)?, isotropic(1, exteriors[1].1)?]
+        } else {
+            signature.exteriors()
+        };
         let polarisation = self
             .provenance()
             .polarisation()
-            .ok_or(LocalDerivativeFailure::CoupledChannel)?;
+            .unwrap_or(lamina_core::Polarisation::TransverseElectric);
         let mut kappas = [None, None];
         for (side_index, ((region, material), reference)) in
             exteriors.into_iter().zip(references).enumerate()
@@ -552,7 +577,14 @@ impl ModePoint {
         }
         let coords = CanonicalCoordinates::new(k0_jet, beta_jet);
         let [left, right] = kappas;
-        let exterior = ExteriorWavevectors::from_options(left, right);
+        let exterior = if coupled {
+            let pair = |k: Option<DerivativeJet>| {
+                k.map(|k| lamina_core::ExteriorBranch::Pair([k.clone(), k]))
+            };
+            ExteriorWavevectors::from_branches(pair(left), pair(right))
+        } else {
+            ExteriorWavevectors::from_options(left, right)
+        };
         let result = backend
             .checked_characteristic(canonical, &coords, &exterior, self.provenance().channel())
             .map_err(|e| {
@@ -575,10 +607,19 @@ impl ModePoint {
     }
 }
 
-/// The accepted exterior wavevectors as constants, none on a closed side.
+/// The accepted exterior wavevectors as constants, none on a closed side:
+/// the coupled channel's pairs where the signature holds them.
 fn constant_exteriors(signature: &BranchSignature) -> ExteriorWavevectors<DerivativeJet> {
     let constant = |kappa| <DerivativeJet as SeedJet>::constant(arr0(kappa));
-    ExteriorWavevectors::from_options(signature.left.map(constant), signature.right.map(constant))
+    let side = |scalar: Option<Complex>, pair: Option<[Complex; 2]>| match (pair, scalar) {
+        (Some(p), _) => Some(lamina_core::ExteriorBranch::Pair(p.map(constant))),
+        (None, Some(k)) => Some(lamina_core::ExteriorBranch::Scalar(constant(k))),
+        (None, None) => None,
+    };
+    ExteriorWavevectors::from_branches(
+        side(signature.left, signature.pairs[0]),
+        side(signature.right, signature.pairs[1]),
+    )
 }
 
 fn finite(value: Complex) -> bool {

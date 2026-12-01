@@ -116,6 +116,7 @@ __all__ = [
     "InvalidInput",
     "ModeAbsent",
     "TrackedMode",
+    "ModeContinuation",
     "GuidedSweep",
     "track_guided_modes",
     "sweep_wavelength",
@@ -1284,6 +1285,32 @@ class GuidedBasis(_Record):
         and holds for modes solved on the coupled channel."""
         flux = self.field_integrals(int(mode_index)).values[0].real
         return _readonly(flux / flux.sum())
+
+    def continue_mode(
+        self, mode_index: int, wavelengths_m: Sequence[float], radius: float = 1.0
+    ) -> ModeContinuation:
+        """Follow one mode along its own dispersion branch to each wavelength.
+
+        The wavelengths must move monotonically away from this basis's wavelength.
+        The basis must be complete: each station's search radius starts at half
+        the distance to the mode's certified neighbours on the ladder, capped by
+        `radius` (native chart units). It halves while a station's chart holds
+        more than one root, with the step subdivided. If two roots cannot be
+        separated above the minimum step, the continuation stops with
+        `stop_kind == "neighbour_unresolved"` instead of jumping to a neighbour,
+        and a step whose prediction could not be shown to stay clear of the
+        neighbour stops with `"prediction_uncertain"`. A neighbour closer than the
+        solver can resolve is reported as a stop before the first wavelength.
+
+        This is identity along a branch, not a count. To know every mode at a
+        wavelength, enumerate there (`sweep_wavelength` does both). Tabulated
+        materials raise `InvalidInput`, as do modes of the coupled channel whose
+        open exteriors are not isotropic.
+        """
+        text = self._solver().continue_mode(
+            int(mode_index), [float(w) for w in wavelengths_m], float(radius)
+        )
+        return ModeContinuation.from_dict(json.loads(text))
 
     def n_eff_sensitivity(self, mode_index: int, parameter: Parameter) -> complex:
         """dn_eff/dp of one mode per the parameter's SI unit, from dβ/dp.
@@ -2683,6 +2710,49 @@ class GuidedSweep:
         return _readonly(out)
 
 
+@dataclass(frozen=True)
+class ModeContinuation:
+    """One mode followed along its dispersion branch.
+
+    `n_eff[k]` is its effective index at `wavelength_m[k]`, NaN from a stop on.
+    `radii` are the station radii used (native chart units), and `shrinks`
+    lists the crowded charts that were shrunk as (k0 in rad/m, root count).
+    `stop_kind` is None, "neighbour_unresolved", "prediction_uncertain",
+    "singularity_too_close", "root_count", "exterior" or "failed".
+    """
+
+    mode_index: int
+    wavelength_m: np.ndarray
+    n_eff: np.ndarray
+    radii: tuple[float, ...]
+    shrinks: tuple[tuple[float, int], ...]
+    stop_kind: str | None
+    stop_cause: str | None
+    stop_wavelength_m: float | None
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> ModeContinuation:
+        w = np.asarray(d["wavelength_m"], dtype=float)
+        n = np.array(
+            [
+                np.nan if b is None else complex(b[0], b[1]) * wl / (2 * math.pi)
+                for b, wl in zip(d["beta_rad_per_m"], w)
+            ],
+            dtype=complex,
+        )
+        stop = d["stop"]
+        return cls(
+            d["mode_index"],
+            _readonly(w),
+            _readonly(n),
+            tuple(d["radii"]),
+            tuple((float(k), int(c)) for k, c in d["shrinks"]),
+            None if stop is None else stop["kind"],
+            None if stop is None else stop["cause"],
+            None if stop is None else stop["wavelength_m"],
+        )
+
+
 class _Identity:
     def __init__(self, label: str, born: int, index: int, steps: int) -> None:
         self.label, self.born = label, born
@@ -2767,6 +2837,57 @@ def track_guided_modes(
     return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
 
 
+def _sweep_by_continuation(bases: list[GuidedBasis], wavelengths: list[float]) -> GuidedSweep:
+    """Hybrid sweeps: identity is each mode's own branch, continued from the step
+    where it first appears and matched to every later step's counted basis."""
+    steps = len(bases)
+    diffs = np.diff(wavelengths)
+    if len(diffs) and not (np.all(diffs > 0) or np.all(diffs < 0)):
+        raise InvalidInput("a hybrid sweep needs strictly monotone wavelengths")
+    claimed: list[set[int]] = [set() for _ in bases]
+    identities: list[_Identity] = []
+    for born, basis in enumerate(bases):
+        for i, mode in enumerate(basis.modes):
+            if i in claimed[born]:
+                continue
+            ident = _Identity(mode.label, born, i, steps)
+            claimed[born].add(i)
+            identities.append(ident)
+            if born + 1 == steps:
+                continue
+            if not basis.is_complete:
+                ident.lose(born + 1, "unresolved")
+                continue
+            path = basis.continue_mode(i, wavelengths[born + 1 :])
+            for offset, n in enumerate(path.n_eff):
+                k = born + 1 + offset
+                target = bases[k]
+                if np.isnan(n):
+                    if not target.is_complete:
+                        cause = "unresolved"
+                    elif path.stop_kind in ("neighbour_unresolved", "prediction_uncertain"):
+                        cause = "ambiguous"
+                    elif target.found < basis.found:
+                        cause = "cutoff"
+                    else:
+                        cause = "unmatched"
+                    ident.lose(k, cause)
+                    break
+                close = [
+                    j
+                    for j, m in enumerate(target.modes)
+                    if abs(m.n_eff - n) <= 1e-7 * abs(n) and j not in claimed[k]
+                ]
+                if len(close) == 1:
+                    ident.indices[k] = close[0]
+                    claimed[k].add(close[0])
+                    continue
+                ident.lose(k, "unresolved" if not target.is_complete else "unmatched")
+                break
+    identities.sort(key=lambda t: (t.born, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
+
+
 def sweep_wavelength(
     stack: Stack, request: GuidedRequest, wavelengths_m: Sequence[float]
 ) -> GuidedSweep:
@@ -2774,9 +2895,11 @@ def sweep_wavelength(
 
     Identity is the label and order within a family: TE or TM modes of a
     separable stack are ordered by node count and cannot cross one another,
-    and a TE/TM crossing is separated by label. Bases holding hybrid modes
-    raise `InvalidInput`: same-family crossings occur there, and identity
-    across wavelengths would need evidence not yet available. A mode lost to
+    and a TE/TM crossing is separated by label. When the bases hold hybrid
+    modes (which can approach and anticross), identity is each mode's own
+    dispersion branch (`continue_mode`), matched at every step to the counted
+    basis; the wavelengths must then be monotone and the open exteriors
+    isotropic. A mode lost to
     cutoff is certified absent; one lost in an incomplete basis is
     "unresolved". Modes appearing later are followed from where they appear.
     """
@@ -2784,12 +2907,8 @@ def sweep_wavelength(
     if not wavelengths:
         raise InvalidInput("at least one wavelength is required")
     bases = [enumerate_guided_modes(stack, replace(request, wavelength_m=w)) for w in wavelengths]
-    for k, b in enumerate(bases):
-        if "hybrid" in b.labels:
-            raise InvalidInput(
-                f"the basis at {wavelengths[k]} m holds hybrid modes: wavelength identity by "
-                "family and order holds only for TE and TM of a separable stack"
-            )
+    if any("hybrid" in b.labels for b in bases):
+        return _sweep_by_continuation(bases, wavelengths)
     steps = len(bases)
     tracked: dict[tuple[str, int], _Identity] = {}
     for k, b in enumerate(bases):
@@ -2827,6 +2946,7 @@ def sweep_wavelength(
                     ident.lose(k, "unresolved")
     identities = sorted(tracked.values(), key=lambda t: (t.born, t.label, t.indices[t.born]))
     return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
+
 
 
 # ---------------------------------------------------------------- modal bases

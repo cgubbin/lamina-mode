@@ -285,11 +285,17 @@ pub struct BranchSignature {
     pub pairs: [Option<[C; 2]>; 2],
 }
 impl BranchSignature {
-    pub(crate) fn of(point: &crate::conformal::ConformalPoint<J>) -> Self {
+    /// The signature of a chart point solved on `channel`. On the coupled
+    /// channel a scalar side (an isotropic exterior continued by the chart)
+    /// is also recorded as the `(κ, κ)` pair the coupled determinant uses, so
+    /// coupled fields, rates and forms work on chart points (B1).
+    pub(crate) fn of(point: &crate::conformal::ConformalPoint<J>, channel: Channel) -> Self {
         let value = |a: &J| a.value()[()];
         let exterior = point.exterior_wavevectors();
+        let coupled = channel == Channel::Coupled;
         let pair = |branch: Option<&lamina_core::ExteriorBranch<J>>| match branch {
             Some(lamina_core::ExteriorBranch::Pair(pair)) => Some(pair.each_ref().map(value)),
+            Some(lamina_core::ExteriorBranch::Scalar(kappa)) if coupled => Some([value(kappa); 2]),
             _ => None,
         };
         Self {
@@ -593,7 +599,8 @@ where
                                     error,
                                 )))
                             });
-                        let signature = signature.map(|point| BranchSignature::of(&point));
+                        let channel = root.provenance().context.channel();
+                        let signature = signature.map(|point| BranchSignature::of(&point, channel));
                         observations.push(AcceptedObservation {
                             chart: index,
                             candidate: outcome.index(),

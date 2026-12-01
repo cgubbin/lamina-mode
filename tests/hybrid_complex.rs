@@ -329,3 +329,189 @@ fn an_anisotropic_exterior_is_refused_off_the_guided_sheet() {
         "{error:?}"
     );
 }
+
+/// B1 (`anisotropic-open-exteriors` 1b.1): a coupled-channel *chart* point
+/// carries its exterior pairs, so the hybrid profile, group index and β rate
+/// work on it and equal those of the same mode from the guided count.
+#[test]
+fn coupled_chart_points_support_hybrid_fields_and_rates() {
+    let stack = leaky(uniaxial(4.0, 6.25, 0.6, 0.7));
+    let k0 = 6.0;
+    let problem =
+        PropagationProblem::with_backend(stack.clone(), k0, Channel::Coupled, Transfer4).unwrap();
+    let report = problem
+        .canonical_plan(
+            InPlaneSearchExtent {
+                max_parallel_wavenumber: 23.7,
+                imaginary_margin: 0.0517,
+            },
+            ReferenceSelection::Sheet(CoordinateSheet::Principal),
+            ConformalChartConfig::default(),
+            ASSUME,
+        )
+        .unwrap()
+        .solve(
+            DiscoveryConfig::default(),
+            RefinementConfig::default(),
+            MatchConfig::default(),
+        )
+        .unwrap();
+    let guided = enumerate_guided_modes_with(
+        Transfer4,
+        stack.clone(),
+        GuidedWindow {
+            wavelength: cm(std::f64::consts::TAU / k0),
+            family: ModeFamily::All,
+            direction: GuidedDirection::Forward,
+            abs_beta: [0.0, 24.0],
+            cutoff_margin: 1e-3 * k0,
+            phase_tolerance: 1e-11,
+            max_subdivisions: 1000,
+            refinement: Default::default(),
+            assumption: ASSUME,
+        },
+    )
+    .unwrap();
+    assert!(guided.is_complete());
+    let sampling = lamina_core::FieldSampling::new().layer_centres();
+    let direction = HybridPerturbation::wavenumber(&stack, k0).unwrap();
+    let mut checked = 0;
+    for group in report.groups() {
+        let chart = &report.observations()[group.members()[0]];
+        let beta = chart.physical_coordinate();
+        if beta.im.abs() > 1e-9 * beta.norm() || beta.re <= guided.light_line {
+            continue;
+        }
+        let enumerated = guided
+            .modes
+            .iter()
+            .find(|m| (m.physical_coordinate() - beta).norm() < 1e-9 * beta.norm())
+            .expect("every real chart root is a counted mode");
+        let profile = |p: &ModePoint| p.hybrid_power_profile_with(&Transfer4, &sampling).unwrap();
+        let (a, b) = (profile(chart), profile(enumerated));
+        assert!(
+            (a.seed_power_w_per_m - b.seed_power_w_per_m).abs() < 1e-8 * b.seed_power_w_per_m.abs()
+        );
+        assert!((a.bilinear_norm_w_per_m - b.bilinear_norm_w_per_m).norm() < 1e-8);
+        let rate = |p: &ModePoint| {
+            p.hybrid_beta_rate_with(&Transfer4, &direction)
+                .unwrap()
+                .beta_rate
+        };
+        let (ra, rb) = (rate(chart), rate(enumerated));
+        assert!((ra - rb).norm() < 1e-8 * rb.norm(), "{ra} vs {rb}");
+        let group_index = |p: &ModePoint| p.hybrid_group_index_with(&Transfer4).unwrap().value;
+        assert!((group_index(chart) - group_index(enumerated)).abs() < 1e-8);
+        checked += 1;
+    }
+    assert!(checked >= 2, "{checked}");
+}
+
+fn branch_settings() -> BranchSettings {
+    BranchSettings {
+        local_assumption:
+            LocalAnalyticityAssumption::CallerAssumedHolomorphicInK0AndBetaAndRegularInThickness,
+        domain_assumption: ASSUME,
+        radius: 1.0,
+        minimum_step: 1e-7,
+        retries: 60,
+        refinement: Default::default(),
+        slope: Default::default(),
+    }
+}
+
+fn counted(stack: &ModeStack, k0: f64, family: ModeFamily) -> GuidedBasis {
+    let basis = enumerate_guided_modes(
+        stack.clone(),
+        GuidedWindow::new(cm(std::f64::consts::TAU / k0), family),
+    )
+    .unwrap();
+    assert!(basis.is_complete());
+    basis
+}
+
+/// B2 (`coupled-channel-workflows` M2): every hybrid mode of a tilted
+/// uniaxial film continued in k0 on the coupled channel lands, at every
+/// requested k0, on a mode of an independent enumeration there.
+#[test]
+fn hybrid_branches_continue_in_k0_onto_counted_modes() {
+    let stack = leaky(uniaxial(4.0, 6.25, 0.6, 0.7));
+    let start = counted(&stack, 6.0, ModeFamily::All);
+    assert!(start.modes.len() >= 2);
+    let targets: Vec<f64> = (1..=6).map(|i| 6.0 + 0.05 * i as f64).collect();
+    let fresh: Vec<GuidedBasis> = targets
+        .iter()
+        .map(|&k| counted(&stack, k, ModeFamily::All))
+        .collect();
+    for index in 0..start.modes.len() {
+        // Each point continues with the backend it was solved with: the count
+        // falls back to Transfer4 where Scatter4 refuses.
+        let trace = match start.modes[index].backend() {
+            name if name.ends_with("Scatter4") => continue_guided_mode(
+                &start,
+                index,
+                lamina_core::Scatter4::new(),
+                &targets,
+                branch_settings(),
+            ),
+            _ => continue_guided_mode(&start, index, Transfer4, &targets, branch_settings()),
+        }
+        .unwrap();
+        assert!(trace.stop.is_none(), "mode {index}: {:?}", trace.stop);
+        for (k, basis) in fresh.iter().enumerate() {
+            let at = trace
+                .destinations
+                .iter()
+                .rposition(|&d| d == targets[k])
+                .unwrap();
+            let beta = trace.points[at + 1].physical_coordinate();
+            let nearest = basis
+                .modes
+                .iter()
+                .map(|m| (m.physical_coordinate() - beta).norm() / beta.norm())
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                nearest < 1e-9,
+                "mode {index} at k0 {}: {nearest:e}",
+                targets[k]
+            );
+        }
+    }
+}
+
+/// B2: an isotropic film's TE mode continued on the coupled channel follows
+/// the same branch as on the TE channel.
+#[test]
+fn te_trace_on_the_coupled_channel_equals_the_te_channel() {
+    let stack = leaky(isotropic(4.0));
+    let targets: Vec<f64> = (1..=5).map(|i| 6.0 + 0.04 * i as f64).collect();
+    let te = counted(&stack, 6.0, TE.into());
+    let all = counted(&stack, 6.0, ModeFamily::All);
+    let beta = te.modes[0].physical_coordinate();
+    let index = all
+        .modes
+        .iter()
+        .position(|m| (m.physical_coordinate() - beta).norm() < 1e-9 * beta.norm())
+        .unwrap();
+    let scalar =
+        continue_guided_mode(&te, 0, Scatter2::new(), &targets, branch_settings()).unwrap();
+    let coupled = continue_guided_mode(
+        &all,
+        index,
+        lamina_core::Scatter4::new(),
+        &targets,
+        branch_settings(),
+    )
+    .unwrap();
+    assert!(
+        scalar.stop.is_none() && coupled.stop.is_none(),
+        "{:?} {:?}",
+        scalar.stop,
+        coupled.stop
+    );
+    let (a, b) = (
+        scalar.points.last().unwrap().physical_coordinate(),
+        coupled.points.last().unwrap().physical_coordinate(),
+    );
+    assert!((a - b).norm() < 1e-9 * a.norm(), "{a} vs {b}");
+}

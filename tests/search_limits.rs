@@ -330,3 +330,65 @@ fn tiles_around_a_hole_find_the_roots_of_the_whole_box() {
         assert!((x - y).norm() < 1e-9 * x.norm(), "{x} vs {y}");
     }
 }
+
+/// N4: a β-continuation of the ENZ root next to the declared ε zero. With a
+/// station radius whose box would hold the zero, each station's radius is
+/// capped at half the distance to the declared hole, every station succeeds
+/// and the trace equals one with a hand-chosen small radius.
+#[test]
+fn continuation_radius_is_capped_at_a_declared_singularity() {
+    let problem = FrequencyProblem::new(film(false, 50.0), enz_beta(), TM).unwrap();
+    let mut input = frequency_input(enz_beta(), ENZ_ROOT, 2.0);
+    let holes = problem
+        .singularity_exclusions(input.bounds, 0.1 * TAU)
+        .unwrap();
+    assert_eq!(holes.len(), 1);
+    input.exclusions.extend(holes.clone());
+    let report = solve(&problem, problem.domains(input, ASSUME).unwrap());
+    let [seed] = report.observations() else {
+        panic!("{:?}", report.observations())
+    };
+    let hole = holes[0].region.bounds();
+    let ((x0, x1), (y0, y1)) = (hole.real_bounds(), hole.imaginary_bounds());
+    let k = seed.physical_coordinate();
+    let distance = (x0 - k.re)
+        .max(k.re - x1)
+        .max(0.)
+        .hypot((y0 - k.im).max(k.im - y1).max(0.));
+    let targets: Vec<f64> = (1..=5)
+        .map(|i| enz_beta() * (1.0 + 2e-4 * i as f64))
+        .collect();
+    let continue_with = |radius: f64| {
+        seed.continue_with(
+            lamina_core::Scatter2::new(),
+            &targets,
+            BranchSettings {
+                local_assumption:
+                    LocalAnalyticityAssumption::CallerAssumedHolomorphicInK0AndBetaAndRegularInThickness,
+                domain_assumption: ASSUME,
+                radius,
+                minimum_step: 1e-6,
+                retries: 40,
+                refinement: Default::default(),
+                slope: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let wide = continue_with(2.0 * TAU);
+    assert!(wide.stop.is_none(), "{:?}", wide.stop);
+    assert!(
+        wide.radii
+            .iter()
+            .all(|&r| r <= 0.5 * distance * 1.5 && r < 2.0 * TAU),
+        "{:?} vs {distance}",
+        wide.radii
+    );
+    let small = continue_with(0.02 * TAU);
+    assert!(small.stop.is_none(), "{:?}", small.stop);
+    let (a, b) = (
+        wide.points.last().unwrap().physical_coordinate(),
+        small.points.last().unwrap().physical_coordinate(),
+    );
+    assert!((a - b).norm() < 1e-10 * b.norm(), "{a} vs {b}");
+}
