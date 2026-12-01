@@ -1304,7 +1304,8 @@ class GuidedBasis(_Record):
 
         This is identity along a branch, not a count. To know every mode at a
         wavelength, enumerate there (`sweep_wavelength` does both). Tabulated
-        materials and modes solved on the coupled channel raise `InvalidInput`.
+        materials raise `InvalidInput`, as do modes of the coupled channel whose
+        open exteriors are not isotropic.
         """
         text = self._solver().continue_mode(
             int(mode_index), [float(w) for w in wavelengths_m], float(radius)
@@ -2836,6 +2837,57 @@ def track_guided_modes(
     return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
 
 
+def _sweep_by_continuation(bases: list[GuidedBasis], wavelengths: list[float]) -> GuidedSweep:
+    """Hybrid sweeps: identity is each mode's own branch, continued from the step
+    where it first appears and matched to every later step's counted basis."""
+    steps = len(bases)
+    diffs = np.diff(wavelengths)
+    if len(diffs) and not (np.all(diffs > 0) or np.all(diffs < 0)):
+        raise InvalidInput("a hybrid sweep needs strictly monotone wavelengths")
+    claimed: list[set[int]] = [set() for _ in bases]
+    identities: list[_Identity] = []
+    for born, basis in enumerate(bases):
+        for i, mode in enumerate(basis.modes):
+            if i in claimed[born]:
+                continue
+            ident = _Identity(mode.label, born, i, steps)
+            claimed[born].add(i)
+            identities.append(ident)
+            if born + 1 == steps:
+                continue
+            if not basis.is_complete:
+                ident.lose(born + 1, "unresolved")
+                continue
+            path = basis.continue_mode(i, wavelengths[born + 1 :])
+            for offset, n in enumerate(path.n_eff):
+                k = born + 1 + offset
+                target = bases[k]
+                if np.isnan(n):
+                    if not target.is_complete:
+                        cause = "unresolved"
+                    elif path.stop_kind in ("neighbour_unresolved", "prediction_uncertain"):
+                        cause = "ambiguous"
+                    elif target.found < basis.found:
+                        cause = "cutoff"
+                    else:
+                        cause = "unmatched"
+                    ident.lose(k, cause)
+                    break
+                close = [
+                    j
+                    for j, m in enumerate(target.modes)
+                    if abs(m.n_eff - n) <= 1e-7 * abs(n) and j not in claimed[k]
+                ]
+                if len(close) == 1:
+                    ident.indices[k] = close[0]
+                    claimed[k].add(close[0])
+                    continue
+                ident.lose(k, "unresolved" if not target.is_complete else "unmatched")
+                break
+    identities.sort(key=lambda t: (t.born, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
+
+
 def sweep_wavelength(
     stack: Stack, request: GuidedRequest, wavelengths_m: Sequence[float]
 ) -> GuidedSweep:
@@ -2843,8 +2895,11 @@ def sweep_wavelength(
 
     Identity is the label and order within a family: TE or TM modes of a
     separable stack are ordered by node count and cannot cross one another,
-    and a TE/TM crossing is separated by label. Bases holding hybrid modes
-    raise `InvalidInput` until the coupled channel can be continued. A mode lost to
+    and a TE/TM crossing is separated by label. When the bases hold hybrid
+    modes (which can approach and anticross), identity is each mode's own
+    dispersion branch (`continue_mode`), matched at every step to the counted
+    basis; the wavelengths must then be monotone and the open exteriors
+    isotropic. A mode lost to
     cutoff is certified absent; one lost in an incomplete basis is
     "unresolved". Modes appearing later are followed from where they appear.
     """
@@ -2852,13 +2907,8 @@ def sweep_wavelength(
     if not wavelengths:
         raise InvalidInput("at least one wavelength is required")
     bases = [enumerate_guided_modes(stack, replace(request, wavelength_m=w)) for w in wavelengths]
-    for k, b in enumerate(bases):
-        if "hybrid" in b.labels:
-            raise InvalidInput(
-                f"the basis at {wavelengths[k]} m holds hybrid modes: same-family modes can "
-                "approach and anticross, so identity needs continuation along each branch, "
-                "which the coupled channel does not support yet (coupled-channel-workflows B2)"
-            )
+    if any("hybrid" in b.labels for b in bases):
+        return _sweep_by_continuation(bases, wavelengths)
     steps = len(bases)
     tracked: dict[tuple[str, int], _Identity] = {}
     for k, b in enumerate(bases):

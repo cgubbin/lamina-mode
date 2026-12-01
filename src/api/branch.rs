@@ -437,9 +437,16 @@ impl ModePoint {
             false => Control::Beta,
         };
         let after = next.slope(backend, control, s).ok()?;
-        let free = (next.physical_coordinate() - self.physical_coordinate()).norm();
-        let native = (next.native_coordinate() - self.native_coordinate()).norm();
-        (free > 0.).then(|| 0.5 * (after - slope).norm() * step.abs() * native / free)
+        let error = 0.5 * (after - slope).norm() * step.abs();
+        let conformal = |p: &Self| p.provenance().coordinate_kind() == CoordinateKind::Conformal;
+        if conformal(self) && conformal(next) {
+            let free = (next.physical_coordinate() - self.physical_coordinate()).norm();
+            let native = (next.native_coordinate() - self.native_coordinate()).norm();
+            return (free > 0.).then(|| error * native / free);
+        }
+        // A seed of the coupled β-plane count (native coordinate β) and a
+        // station point (native z): convert with the chart's dz/dβ.
+        Some(error * chart_scale(next)?)
     }
 
     /// The rate of the free coordinate per unit of `control` at this point:
@@ -689,13 +696,28 @@ where
     if !basis.is_complete() || index >= basis.modes.len() {
         return Err(BranchFailure::InvalidRequest);
     }
+    // The coupled channel continues isotropic open exteriors only (B2).
+    let stack = basis.modes[index].provenance().stack().clone();
+    if basis.modes[index].provenance().polarisation().is_none()
+        && [stack.left_exterior(), stack.right_exterior()]
+            .iter()
+            .any(|m| m.scalar().is_none())
+    {
+        return Err(BranchFailure::InvalidRequest);
+    }
     let radius = ladder_radius(basis, index, settings.radius);
     // Guard B: a neighbour closer than the roots can be resolved (spike 2.4 of
     // downstream-integration) cannot be told apart by any station.
     let mode = &basis.modes[index];
     let config = mode.config();
     let z = mode.native_coordinate();
-    let precision = config.native_atol.max(config.native_rtol * z.norm());
+    // The root's precision in its native coordinate, in the station chart's units
+    // (β-plane points of the coupled count convert with dz/dβ).
+    let precision = config.native_atol.max(config.native_rtol * z.norm())
+        * match mode.provenance().coordinate_kind() == CoordinateKind::Conformal {
+            true => 1.,
+            false => chart_scale(mode).unwrap_or(1.),
+        };
     if radius < RESOLUTION_FACTOR * precision {
         return Err(BranchFailure::NeighbourUnresolved {
             radius,
@@ -715,6 +737,14 @@ where
 /// refused: neighbours that close cannot be separated by a station.
 pub const RESOLUTION_FACTOR: f64 = 1e3;
 
+/// |dz/dβ| of the in-plane chart z = ln((κ_l + κ_r)/(2ik0)) at a point with
+/// isotropic open exteriors: |Σ β/κ| / |κ_l + κ_r|.
+fn chart_scale(point: &ModePoint) -> Option<f64> {
+    let [l, r] = point.signature().ok().and_then(isotropic_exteriors)?;
+    let b = point.physical_coordinate();
+    Some(((b / l + b / r).norm() / (l + r).norm()).max(f64::MIN_POSITIVE))
+}
+
 /// Half the station-chart distance to the nearer ladder neighbour, capped.
 /// Points found on the conformal chart measure it in their native coordinate.
 /// Points of the coupled β-plane count (native coordinate β) convert the β
@@ -723,16 +753,9 @@ pub const RESOLUTION_FACTOR: f64 = 1e3;
 fn ladder_radius(basis: &GuidedBasis, index: usize, cap: f64) -> f64 {
     let mode = &basis.modes[index];
     let conformal = mode.provenance().coordinate_kind() == CoordinateKind::Conformal;
-    let scale = match (
-        conformal,
-        mode.signature().ok().and_then(isotropic_exteriors),
-    ) {
-        (true, _) => 1.,
-        (false, Some([l, r])) => {
-            let b = mode.physical_coordinate();
-            ((b / l + b / r).norm() / (l + r).norm()).max(f64::MIN_POSITIVE)
-        }
-        (false, None) => 1.,
+    let scale = match conformal {
+        true => 1.,
+        false => chart_scale(mode).unwrap_or(1.),
     };
     let at = |m: &ModePoint| match conformal {
         true => m.native_coordinate(),

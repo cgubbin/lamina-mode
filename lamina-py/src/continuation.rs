@@ -1,6 +1,6 @@
 //! Continuation of one mode of a complete guided basis over wavelengths.
 use crate::solve::{Failure, M_PER_CM, Solved, point, tabulated};
-use lamina_mode::core::Scatter2;
+use lamina_mode::core::{Scatter2, Scatter4, Transfer4};
 use lamina_mode::{
     AnalyticAssumption, BranchFailure, BranchSettings, BranchTrace, LocalAnalyticityAssumption,
     continue_guided_mode,
@@ -81,42 +81,44 @@ pub fn continue_mode(
         refinement: seed.config(),
         slope: Default::default(),
     };
-    if solved.coupled() {
-        return Err(Failure::Invalid(
-            "modes solved on the coupled channel cannot be continued yet: continuation \
-             needs coupled-channel partials (coupled-channel-workflows B2)"
-                .into(),
-        ));
-    }
     let to_m = |k: f64| TAU / k * M_PER_CM;
-    let trace: BranchTrace =
-        match continue_guided_mode(&solved.basis, index, Scatter2::new(), &targets, settings) {
-            // Guard B: the neighbour is closer than roots can be resolved; report
-            // it as a stop before the first wavelength rather than an error.
-            Err(cause @ BranchFailure::NeighbourUnresolved { .. }) => {
-                return Ok(Continuation {
-                    mode_index: index,
-                    wavelength_m: wavelengths_m.to_vec(),
-                    beta_rad_per_m: vec![None; targets.len()],
-                    radii: vec![],
-                    shrinks: vec![],
-                    stop: Some(Stop {
-                        kind: kind(&cause),
-                        cause: cause.to_string(),
-                        wavelength_m: to_m(targets[0]),
-                    }),
-                });
-            }
-            other => other,
+    // Each point continues with the backend it was solved with: the coupled
+    // count falls back to Transfer4 where Scatter4 refuses.
+    let backend = seed.backend();
+    let continued = if backend.ends_with("Scatter2") {
+        continue_guided_mode(&solved.basis, index, Scatter2::new(), &targets, settings)
+    } else if backend.ends_with("Scatter4") {
+        continue_guided_mode(&solved.basis, index, Scatter4::new(), &targets, settings)
+    } else {
+        continue_guided_mode(&solved.basis, index, Transfer4, &targets, settings)
+    };
+    let trace: BranchTrace = match continued {
+        // Guard B: the neighbour is closer than roots can be resolved; report
+        // it as a stop before the first wavelength rather than an error.
+        Err(cause @ BranchFailure::NeighbourUnresolved { .. }) => {
+            return Ok(Continuation {
+                mode_index: index,
+                wavelength_m: wavelengths_m.to_vec(),
+                beta_rad_per_m: vec![None; targets.len()],
+                radii: vec![],
+                shrinks: vec![],
+                stop: Some(Stop {
+                    kind: kind(&cause),
+                    cause: cause.to_string(),
+                    wavelength_m: to_m(targets[0]),
+                }),
+            });
         }
-        .map_err(|e| match e {
-            BranchFailure::InvalidRequest => Failure::Invalid(
-                "continuation needs a complete basis and wavelengths monotone away from the \
-             basis's own"
-                    .into(),
-            ),
-            other => Failure::Fields(format!("{other}: {other:?}")),
-        })?;
+        other => other,
+    }
+    .map_err(|e| match e {
+        BranchFailure::InvalidRequest => Failure::Invalid(
+            "continuation needs a complete basis, wavelengths monotone away from the \
+                 basis's own, and (on the coupled channel) isotropic open exteriors"
+                .into(),
+        ),
+        other => Failure::Fields(format!("{other}: {other:?}")),
+    })?;
     let beta = targets
         .iter()
         .map(|t| {
