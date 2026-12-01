@@ -838,6 +838,11 @@ pub struct FieldProjection {
     pub coefficients_imag: Option<Vec<f64>>,
     pub condition_number: Option<f64>,
     pub residual_w_per_m: Option<f64>,
+    /// The reconstruction of tabulated data ("linear", "quadratic" or
+    /// "cell_average"); omitted for a supplied callable, so its records keep
+    /// their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconstruction: Option<String>,
 }
 
 /// The definitions every modal basis, profile and basis pairing carries.
@@ -1103,6 +1108,11 @@ pub struct BasisProjection {
     pub residual_includes_continuum: bool,
     pub status: BasisStatus,
     pub scope: String,
+    /// The reconstruction of tabulated data ("linear", "quadratic" or
+    /// "cell_average"); omitted for a supplied callable, so its records keep
+    /// their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconstruction: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

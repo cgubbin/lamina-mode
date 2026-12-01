@@ -640,30 +640,62 @@ pub fn project(
             GuidedProjectionError::Quadrature => Failure::Integration(e.to_string()),
         })
     })?;
+    Ok(field_projection_record(
+        solved,
+        &projection,
+        ProjectionContext {
+            support_m: [lo, hi],
+            interfaces_m: request.interfaces_m.to_vec(),
+            origin_m: request.origin_m,
+            rank_rtol: request.rank_rtol,
+            field_id: request.field_id,
+            field_sample_count,
+            reconstruction: None,
+        },
+    ))
+}
+
+/// What a projection record states besides the projection itself.
+pub struct ProjectionContext {
+    pub support_m: [f64; 2],
+    /// Discontinuities of the supplied field inside the support.
+    pub interfaces_m: Vec<f64>,
+    pub origin_m: f64,
+    pub rank_rtol: f64,
+    pub field_id: Option<String>,
+    pub field_sample_count: usize,
+    pub reconstruction: Option<String>,
+}
+
+pub fn field_projection_record(
+    solved: &Solved,
+    projection: &lamina_mode::GuidedFieldProjection,
+    c: ProjectionContext,
+) -> rec::FieldProjection {
     let (gram_real, gram_imag) =
         split_matrix(projection.gram.nrows(), |i, j| projection.gram[(i, j)], 1.);
     let rhs = &projection.right_hand_side;
     let solution = projection.solution.as_ref();
     let coefficients = solution.map(|s| s.coefficients.iter().copied().collect::<Vec<_>>());
-    Ok(rec::FieldProjection {
+    rec::FieldProjection {
         schema: rec::PROJECTION_SCHEMA.to_owned(),
         schema_version: rec::SCHEMA_VERSION,
         conventions: rec::Conventions::current(),
-        assumption: assumption(&record.input.stack).to_owned(),
+        assumption: assumption(&solved.record.input.stack).to_owned(),
         definition: rec::PROJECTION_DEFINITION.to_owned(),
-        input_hash: record.input_hash.clone(),
-        field_id: request.field_id,
-        support_m: [lo + 0., hi + 0.],
-        interfaces_m: request.interfaces_m.iter().map(|z| z + 0.).collect(),
-        origin_m: request.origin_m + 0.,
-        rank_rtol: request.rank_rtol,
+        input_hash: solved.record.input_hash.clone(),
+        field_id: c.field_id,
+        support_m: c.support_m.map(|z| z + 0.),
+        interfaces_m: c.interfaces_m.iter().map(|z| z + 0.).collect(),
+        origin_m: c.origin_m + 0.,
+        rank_rtol: c.rank_rtol,
         gram_real,
         gram_imag,
         right_hand_side_real: rhs.iter().map(|z| z.re).collect(),
         right_hand_side_imag: rhs.iter().map(|z| z.im).collect(),
         rank: projection.rank,
         singular_values_w_per_m: projection.singular_values.clone(),
-        field_sample_count,
+        field_sample_count: c.field_sample_count,
         quadrature_change_w_per_m: projection.quadrature_change_w_per_m,
         coefficients_real: coefficients
             .as_ref()
@@ -673,5 +705,6 @@ pub fn project(
             .map(|c| c.iter().map(|z| z.im).collect()),
         condition_number: solution.map(|s| s.condition_number),
         residual_w_per_m: solution.map(|s| s.residual_w_per_m),
-    })
+        reconstruction: c.reconstruction,
+    }
 }

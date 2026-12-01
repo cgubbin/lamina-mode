@@ -16,6 +16,7 @@ mod pair;
 mod records;
 mod sens;
 mod solve;
+mod tabulated;
 
 use lamina_mode::Complex;
 use records as rec;
@@ -241,6 +242,37 @@ impl NativeBasis {
         }
     }
 
+    /// Project tabulated data (positions or cell edges in m; E and H as
+    /// little-endian complex128 bytes of shape (n, 3)) under a declared
+    /// reconstruction `rule`, serialised.
+    #[pyo3(signature = (rule, coordinates_m, electric, magnetic, origin_m, rank_rtol, field_id=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn project_tabulated(
+        &self,
+        py: Python<'_>,
+        rule: &str,
+        coordinates_m: Vec<f64>,
+        electric: &[u8],
+        magnetic: &[u8],
+        origin_m: f64,
+        rank_rtol: f64,
+        field_id: Option<String>,
+    ) -> PyResult<String> {
+        let request = tabulated::TabulatedRequest {
+            rule,
+            coordinates_m: &coordinates_m,
+            electric,
+            magnetic,
+            origin_m,
+            rank_rtol,
+            field_id,
+        };
+        let record = py
+            .detach(|| tabulated::guided(&self.solved, request))
+            .map_err(raise)?;
+        json(&record)
+    }
+
     /// Local characteristic partials and implicit slopes of one mode, serialised.
     fn local_derivatives(
         &self,
@@ -394,6 +426,37 @@ impl NativeModalBasis {
             Err(pair::ProjectionFailure::Failure(f)) => Err(raise(f)),
             Err(pair::ProjectionFailure::Raised(e)) => Err(e),
         }
+    }
+
+    /// Project tabulated data (positions or cell edges in m; E and H as
+    /// little-endian complex128 bytes of shape (n, 3)) under a declared
+    /// reconstruction `rule`, serialised.
+    #[pyo3(signature = (rule, coordinates_m, electric, magnetic, origin_m, rank_rtol, field_id=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn project_tabulated(
+        &self,
+        py: Python<'_>,
+        rule: &str,
+        coordinates_m: Vec<f64>,
+        electric: &[u8],
+        magnetic: &[u8],
+        origin_m: f64,
+        rank_rtol: f64,
+        field_id: Option<String>,
+    ) -> PyResult<String> {
+        let request = tabulated::TabulatedRequest {
+            rule,
+            coordinates_m: &coordinates_m,
+            electric,
+            magnetic,
+            origin_m,
+            rank_rtol,
+            field_id,
+        };
+        let record = py
+            .detach(|| tabulated::modal(&self.solved, request))
+            .map_err(raise)?;
+        json(&record)
     }
 }
 

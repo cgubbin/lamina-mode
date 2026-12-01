@@ -31,7 +31,7 @@ test:
 # without the default materials feature.
 downstream:
     cargo run --quiet --manifest-path tests/downstream/Cargo.toml
-    cargo test --no-default-features
+    cargo test --no-default-features --profile release-test
 
 lint:
     cargo fmt --all -- --check

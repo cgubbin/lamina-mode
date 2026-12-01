@@ -640,52 +640,20 @@ pub fn project(
             _ => Failure::Integration(e.to_string()),
         })
     })?;
-    let solution = p.solution.as_ref();
-    let coefficients = solution.map(|s| s.coefficients.iter().copied().collect::<Vec<_>>());
-    let rhs = &p.right_hand_side;
-    let n = p.modes.len();
-    let gram = |i: usize, j: usize| p.gram[(i, j)];
-    Ok(rec::BasisProjection {
-        schema: rec::BASIS_PROJECTION_SCHEMA.to_owned(),
-        schema_version: rec::SCHEMA_VERSION,
-        conventions: rec::Conventions::current(),
-        definitions: rec::Definitions::current(),
-        definition: rec::BASIS_PROJECTION_DEFINITION.to_owned(),
-        assumption: assumption(spec).to_owned(),
-        input_hash: solved.record.input_hash.clone(),
-        field_id: request.field_id,
-        support_m: [lo + 0., hi + 0.],
-        interfaces_m: request.interfaces_m.iter().map(|z| z + 0.).collect(),
-        origin_m: request.origin_m + 0.,
-        exterior: request.exterior,
-        rank_rtol: request.rank_rtol,
-        modes: p.modes.clone(),
-        gram_real: rows_of(n, &gram, |z| z.re, 1.),
-        gram_imag: rows_of(n, &gram, |z| z.im, 1.),
-        right_hand_side_real: rhs.iter().map(|z| z.re).collect(),
-        right_hand_side_imag: rhs.iter().map(|z| z.im).collect(),
-        rank: p.rank,
-        singular_values_w_per_m: p.singular_values.clone(),
-        gram_defect: p.gram_defect,
-        partition_m: to_m(&p.partition_cm),
-        field_sample_count,
-        sample_count: p.sample_count,
-        quadrature_change_w_per_m: p.quadrature_change_w_per_m,
-        coefficients_real: coefficients
-            .as_ref()
-            .map(|c| c.iter().map(|z| z.re).collect()),
-        coefficients_imag: coefficients
-            .as_ref()
-            .map(|c| c.iter().map(|z| z.im).collect()),
-        condition_number: solution.map(|s| s.condition_number),
-        equation_residual_w_per_m: solution.map(|s| s.equation_residual_w_per_m),
-        field_scale_w_per_m: p.field_scale_w_per_m,
-        residual_scale_w_per_m: solution.map(|s| s.residual_scale_w_per_m),
-        relative_residual: solution.and_then(|s| s.relative_residual),
-        residual_includes_continuum: p.residual_includes_continuum,
-        status: status(p.status),
-        scope: scope(p.scope),
-    })
+    Ok(basis_projection_record(
+        solved,
+        &p,
+        request.exterior,
+        crate::pair::ProjectionContext {
+            support_m: [lo, hi],
+            interfaces_m: request.interfaces_m.to_vec(),
+            origin_m: request.origin_m,
+            rank_rtol: request.rank_rtol,
+            field_id: request.field_id,
+            field_sample_count,
+            reconstruction: None,
+        },
+    ))
 }
 
 /// The local coupling of a modal basis along one fixed-wavelength parameter.
@@ -769,4 +737,59 @@ pub fn local_coupling(
         status: status(coupling.status),
         scope: scope(coupling.scope),
     })
+}
+
+pub fn basis_projection_record(
+    solved: &SolvedBasis,
+    p: &lamina_mode::BasisFieldProjection,
+    exterior: [Vec<rec::ExteriorWave>; 2],
+    c: crate::pair::ProjectionContext,
+) -> rec::BasisProjection {
+    let solution = p.solution.as_ref();
+    let coefficients = solution.map(|s| s.coefficients.iter().copied().collect::<Vec<_>>());
+    let rhs = &p.right_hand_side;
+    let n = p.modes.len();
+    let gram = |i: usize, j: usize| p.gram[(i, j)];
+    rec::BasisProjection {
+        schema: rec::BASIS_PROJECTION_SCHEMA.to_owned(),
+        schema_version: rec::SCHEMA_VERSION,
+        conventions: rec::Conventions::current(),
+        definitions: rec::Definitions::current(),
+        definition: rec::BASIS_PROJECTION_DEFINITION.to_owned(),
+        assumption: assumption(&solved.record.input.stack).to_owned(),
+        input_hash: solved.record.input_hash.clone(),
+        field_id: c.field_id,
+        support_m: c.support_m.map(|z| z + 0.),
+        interfaces_m: c.interfaces_m.iter().map(|z| z + 0.).collect(),
+        origin_m: c.origin_m + 0.,
+        exterior,
+        rank_rtol: c.rank_rtol,
+        modes: p.modes.clone(),
+        gram_real: rows_of(n, &gram, |z| z.re, 1.),
+        gram_imag: rows_of(n, &gram, |z| z.im, 1.),
+        right_hand_side_real: rhs.iter().map(|z| z.re).collect(),
+        right_hand_side_imag: rhs.iter().map(|z| z.im).collect(),
+        rank: p.rank,
+        singular_values_w_per_m: p.singular_values.clone(),
+        gram_defect: p.gram_defect,
+        partition_m: to_m(&p.partition_cm),
+        field_sample_count: c.field_sample_count,
+        sample_count: p.sample_count,
+        quadrature_change_w_per_m: p.quadrature_change_w_per_m,
+        coefficients_real: coefficients
+            .as_ref()
+            .map(|c| c.iter().map(|z| z.re).collect()),
+        coefficients_imag: coefficients
+            .as_ref()
+            .map(|c| c.iter().map(|z| z.im).collect()),
+        condition_number: solution.map(|s| s.condition_number),
+        equation_residual_w_per_m: solution.map(|s| s.equation_residual_w_per_m),
+        field_scale_w_per_m: p.field_scale_w_per_m,
+        residual_scale_w_per_m: solution.map(|s| s.residual_scale_w_per_m),
+        relative_residual: solution.and_then(|s| s.relative_residual),
+        residual_includes_continuum: p.residual_includes_continuum,
+        status: status(p.status),
+        scope: scope(p.scope),
+        reconstruction: c.reconstruction,
+    }
 }

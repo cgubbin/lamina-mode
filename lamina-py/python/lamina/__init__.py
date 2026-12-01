@@ -1403,6 +1403,56 @@ class GuidedBasis(_Record):
         )
         return FieldProjection.from_dict(json.loads(text))
 
+    def project_tabulated(
+        self,
+        coordinates_m: Sequence[float] | np.ndarray,
+        electric_v_per_m: Any,
+        magnetic_a_per_m: Any,
+        rule: str = "quadratic",
+        origin_m: float = 0.0,
+        rank_rtol: float = 1e-8,
+        field_id: str | None = None,
+    ) -> FieldProjection:
+        """Project tabulated field data onto this complete basis.
+
+        `rule` declares how the data reconstruct the field F:
+
+        - "linear": linear between consecutive positions `coordinates_m`.
+        - "quadratic": quadratic through consecutive triples; each run between
+          repeated positions needs an even number of intervals.
+        - "cell_average": constant over each cell; `coordinates_m` are the cell
+          edges and E, H hold one average per cell.
+
+        E (V/m) and H (A/m) have shape (n, 3). For a point rule, a position given
+        twice holds the -z then the +z limit there. Every material interface
+        inside the support must be such a repeated position (or a cell edge), or
+        `InvalidInput` is raised: F is never reconstructed across a
+        discontinuity. F vanishes outside the data. The reconstruction is
+        integrated against each mode accurately, so its error is the declared
+        reconstruction's alone (about h^2 for linear and cell averages, h^3 to h^4
+        for quadratic). A stack with a PML side raises `InvalidInput`.
+
+        The result is the record of `project_field`, with `interfaces_m` the
+        data's break points and `reconstruction` naming the rule.
+        """
+        z = _positions(coordinates_m)
+        arrays = []
+        for name, values in (("electric_v_per_m", electric_v_per_m), ("magnetic_a_per_m", magnetic_a_per_m)):
+            a = np.asarray(values, dtype=complex)
+            if a.ndim != 2 or a.shape[1] != 3:
+                raise InvalidInput(f"{name} must have shape (n, 3), got {a.shape}")
+            arrays.append(np.ascontiguousarray(a.astype("<c16")).tobytes())
+        text = self._solver().project_tabulated(
+            str(rule),
+            z.tolist(),
+            arrays[0],
+            arrays[1],
+            float(origin_m),
+            float(rank_rtol),
+            None if field_id is None else str(field_id),
+        )
+        return FieldProjection.from_dict(json.loads(text))
+
 
 @dataclass(frozen=True)
 class PowerNormalisation:
@@ -2293,6 +2343,7 @@ class FieldProjection(_Record):
     coefficients: np.ndarray | None
     condition_number: float | None
     residual_w_per_m: float | None
+    reconstruction: str | None = None
     _kind = "guided_projection"
 
     @property
@@ -2325,6 +2376,7 @@ class FieldProjection(_Record):
             "coefficients_imag": None if c is None else c.imag.tolist(),
             "condition_number": self.condition_number,
             "residual_w_per_m": self.residual_w_per_m,
+            **({} if self.reconstruction is None else {"reconstruction": self.reconstruction}),
         }
 
     @classmethod
@@ -2350,6 +2402,7 @@ class FieldProjection(_Record):
             coefficients,
             d["condition_number"],
             d["residual_w_per_m"],
+            d.get("reconstruction"),
         )
 
 
@@ -2863,6 +2916,57 @@ class ModalBasis(_Record):
         )
         return BasisProjection.from_dict(json.loads(text))
 
+    def project_tabulated(
+        self,
+        coordinates_m: Sequence[float] | np.ndarray,
+        electric_v_per_m: Any,
+        magnetic_a_per_m: Any,
+        rule: str = "quadratic",
+        origin_m: float = 0.0,
+        rank_rtol: float = 1e-8,
+        field_id: str | None = None,
+    ) -> BasisProjection:
+        """Expand tabulated field data in this basis's normalised modes, under
+        the unconjugated pairing.
+
+        `rule` declares how the data reconstruct the field F:
+
+        - "linear": linear between consecutive positions `coordinates_m`.
+        - "quadratic": quadratic through consecutive triples; each run between
+          repeated positions needs an even number of intervals.
+        - "cell_average": constant over each cell; `coordinates_m` are the cell
+          edges and E, H hold one average per cell.
+
+        E (V/m) and H (A/m) have shape (n, 3). For a point rule, a position given
+        twice holds the -z then the +z limit there. Every material interface
+        inside the support must be such a repeated position (or a cell edge), or
+        `InvalidInput` is raised: F is never reconstructed across a
+        discontinuity. F vanishes outside the data. The reconstruction is
+        integrated against each mode accurately, so its error is the declared
+        reconstruction's alone (about h^2 for linear and cell averages, h^3 to h^4
+        for quadratic). A stack with a PML side raises `InvalidInput`.
+
+        The result is the record of `project_field`, with `interfaces_m` the
+        data's break points and `reconstruction` naming the rule.
+        """
+        z = _positions(coordinates_m)
+        arrays = []
+        for name, values in (("electric_v_per_m", electric_v_per_m), ("magnetic_a_per_m", magnetic_a_per_m)):
+            a = np.asarray(values, dtype=complex)
+            if a.ndim != 2 or a.shape[1] != 3:
+                raise InvalidInput(f"{name} must have shape (n, 3), got {a.shape}")
+            arrays.append(np.ascontiguousarray(a.astype("<c16")).tobytes())
+        text = self._solver().project_tabulated(
+            str(rule),
+            z.tolist(),
+            arrays[0],
+            arrays[1],
+            float(origin_m),
+            float(rank_rtol),
+            None if field_id is None else str(field_id),
+        )
+        return BasisProjection.from_dict(json.loads(text))
+
     def local_coupling(self, parameter: Parameter, gap_rad_per_m: float | None = None) -> BasisLocalCoupling:
         """The perturbation matrix and coupling coefficients of this basis's
         normalised modes along a fixed-wavelength `parameter`.
@@ -3125,6 +3229,7 @@ class BasisProjection(_Record):
     residual_includes_continuum: bool
     status: str
     scope: str
+    reconstruction: str | None = None
     _kind = "basis_projection"
 
     @property
@@ -3169,6 +3274,7 @@ class BasisProjection(_Record):
             "residual_includes_continuum": self.residual_includes_continuum,
             "status": self.status,
             "scope": self.scope,
+            **({} if self.reconstruction is None else {"reconstruction": self.reconstruction}),
         }
 
     @classmethod
@@ -3210,6 +3316,7 @@ class BasisProjection(_Record):
             d["residual_includes_continuum"],
             d["status"],
             d["scope"],
+            d.get("reconstruction"),
         )
 
 
