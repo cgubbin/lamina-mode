@@ -4,6 +4,66 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
+## 0.3.0 (unreleased)
+
+Shared conventions: none changed. Guided profiles stay at unit power and
+modal-basis modes at unit unconjugated self-pairing; sampling on an interface
+still takes the +z limit by default.
+
+Crate surface (lamina-mode):
+
+- Re-export lamina-core, lamina-units and argloc as `lamina_mode::core`,
+  `::units` and `::argloc`, and lamina-materials as `::materials` behind the
+  new default `materials` feature. A downstream crate can depend on lamina-mode
+  alone and always gets the core it was built and validated with. **Semver
+  coupling:** core's public API is now part of lamina-mode's, so a breaking
+  core release is a breaking lamina-mode release.
+- `lamina_mode::prelude` for the common path.
+- `GuidedWindow::new(wavelength, family)` with the Python defaults (whole
+  guided range, k0-scaled cutoff margin).
+
+Numerics and APIs (lamina-mode):
+
+- `ModePoint::field_integrals_with` and `BasisMode::field_integrals_with`:
+  closed-form integrals per region of power flux, the bilinear cross product,
+  electric and magnetic energy, or any 6x6 weight on (E, Z0 H). Leaky modes
+  (`GrowingExterior`) and PML sides are refused.
+- `project_guided_tabulated` and `basis_projection_tabulated`: projection of
+  tabulated fields under a declared reconstruction (linear, quadratic or cell
+  average), integrated accurately, refusing data that reconstruct across an
+  interface.
+- `match_guided_bases`, factored out of `track_guided_basis` (whose behaviour
+  is unchanged), taking field-recovery settings.
+
+Python (lamina-py):
+
+- `GuidedBasis.field_arrays` and `ModalBasis.field_arrays`: E and H of many
+  modes at many points as complex128 arrays, with no JSON in between and the
+  GIL released.
+- `side="+z" | "-z"` on sampling. Positions are now compared with interfaces in
+  metres, the caller's units. Before, a position one ulp inside an interface
+  could round onto it and take the far side's limit; it is now on its own side.
+- `field_integrals` on guided and modal bases, as a `lamina.field_integrals`
+  record.
+- `project_tabulated` on guided and modal bases. Projection records gain an
+  optional `reconstruction` field; records of callables are unchanged.
+- `Material.from_index` and `Layer.from_index`; `GuidedBasis.mode(family,
+  order)` with `ModeAbsent` and `EnumerationIncomplete`;
+  `enumerate_guided_modes(..., strict=True)`; `GuidedBasis.power_fractions`;
+  `GuidedBasis.n_eff_sensitivity`.
+- `track_guided_modes` (fixed wavelength, overlap identity) and
+  `sweep_wavelength` (TE/TM identity by label and order; hybrid refused), with
+  typed loss: cutoff, ambiguous, unmatched or unresolved.
+- lamina-py depends on lamina-mode alone.
+
+Documented limits:
+
+- Nearly degenerate modes are individually ill-conditioned. Unit power holds to
+  about 1e-11 for splitting/beta above 2e-4 and to about 1e-8 at 5.5e-7, and an
+  unresolvable pair leaves the basis incomplete.
+- `continue_with` is not bound in Python until continuation has a default
+  radius.
+
 ## 0.2.2 (2026-11-30)
 
 - Correct the Rust minimum to 1.94: the retained quad-rs 0.4.0 dependency

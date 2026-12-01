@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "lamina-core"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "itertools",
  "lamina-units",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "lamina-mode"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "argloc",
  "lamina-core",
