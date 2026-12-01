@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping, Sequence
 
@@ -115,6 +115,10 @@ __all__ = [
     "SchemaError",
     "InvalidInput",
     "ModeAbsent",
+    "TrackedMode",
+    "GuidedSweep",
+    "track_guided_modes",
+    "sweep_wavelength",
     "EnumerationIncomplete",
     "UnsupportedTermination",
     "EnumerationFailed",
@@ -2634,6 +2638,191 @@ def enumerate_guided_modes(stack: Stack, request: GuidedRequest, strict: bool = 
             basis.unresolved,
         )
     return basis
+
+
+# ---------------------------------------------------------------- sweeps
+
+
+@dataclass(frozen=True)
+class TrackedMode:
+    """One mode followed through a sweep.
+
+    `indices[k]` is its index in step k's basis, or None before `born` and from
+    `lost_at` on. `cause` says why it was lost: "cutoff" (certified absent in a
+    complete basis), "ambiguous" (two or more plausible continuations),
+    "unmatched" (no plausible continuation) or "unresolved" (the basis at that
+    step is incomplete). An identity is never reassigned to another mode.
+    """
+
+    label: str
+    born: int
+    indices: tuple[int | None, ...]
+    lost_at: int | None
+    cause: Literal["cutoff", "ambiguous", "unmatched", "unresolved"] | None
+
+
+@dataclass(frozen=True, eq=False)
+class GuidedSweep:
+    """Counted bases at every step of a sweep and the modes followed through it."""
+
+    bases: tuple[GuidedBasis, ...]
+    modes: tuple[TrackedMode, ...]
+
+    @property
+    def n_eff(self) -> np.ndarray:
+        """Effective indices, shape (modes, steps); nan where a mode is absent."""
+        out = np.full((len(self.modes), len(self.bases)), np.nan, dtype=complex)
+        for i, m in enumerate(self.modes):
+            for k, index in enumerate(m.indices):
+                if index is not None:
+                    out[i, k] = self.bases[k].modes[index].n_eff
+        return _readonly(out)
+
+
+class _Identity:
+    def __init__(self, label: str, born: int, index: int, steps: int) -> None:
+        self.label, self.born = label, born
+        self.indices: list[int | None] = [None] * steps
+        self.indices[born] = index
+        self.lost_at: int | None = None
+        self.cause: str | None = None
+
+    def lose(self, step: int, cause: str) -> None:
+        self.lost_at, self.cause = step, cause
+
+    def frozen(self) -> TrackedMode:
+        return TrackedMode(self.label, self.born, tuple(self.indices), self.lost_at, self.cause)
+
+
+def track_guided_modes(
+    stacks: Sequence[Stack],
+    request: GuidedRequest,
+    parameter: Parameter | None = None,
+    values: Sequence[float] | None = None,
+    minimum_overlap_w_per_m: float = 0.2,
+    ambiguity_margin: float = 0.01,
+) -> GuidedSweep:
+    """Follow the guided modes of a sequence of stacks at one wavelength.
+
+    Each stack is enumerated (a counted basis at every step). Consecutive bases
+    are matched by power overlap: a pair is plausible above
+    `minimum_overlap_w_per_m` (unit-power modes overlap themselves at 1 W/m) and
+    within `ambiguity_margin` of the best score on both sides. When `parameter`
+    is given with its `values` (one per stack, SI), each mode's β predicted along
+    it breaks overlap ties. Modes appearing later are followed from the step
+    where they appear. TE or TM bases only; modes of the coupled channel raise
+    `InvalidInput`.
+    """
+    stacks = list(stacks)
+    if not stacks:
+        raise InvalidInput("at least one stack is required")
+    if (parameter is None) != (values is None):
+        raise InvalidInput("give parameter and values together")
+    if values is not None and len(values) != len(stacks):
+        raise InvalidInput(f"{len(values)} values for {len(stacks)} stacks")
+    bases = [enumerate_guided_modes(s, request) for s in stacks]
+    alive: list[_Identity] = []
+    done: list[_Identity] = []
+    steps = len(bases)
+    for i, m in enumerate(bases[0].modes):
+        alive.append(_Identity(m.label, 0, i, steps))
+    for k in range(1, steps):
+        prev, nxt = bases[k - 1], bases[k]
+        text = _native.match_guided(
+            prev._solver(),
+            nxt._solver(),
+            None if parameter is None else _dumps(parameter.to_dict()),
+            0.0 if values is None else float(values[k]) - float(values[k - 1]),
+            [0.0, 0.0],
+            float(minimum_overlap_w_per_m),
+            float(ambiguity_margin),
+        )
+        result = json.loads(text)
+        forward = {s: d for s, d in result["matches"]}
+        clustered = {s for sources, _ in result["ambiguous"] for s in sources}
+        claimed = set(forward.values())
+        for ident in list(alive):
+            i = ident.indices[k - 1]
+            if i in forward:
+                ident.indices[k] = forward[i]
+                continue
+            if not nxt.is_complete:
+                ident.lose(k, "unresolved")
+            elif i in clustered:
+                ident.lose(k, "ambiguous")
+            elif nxt.labels.count(ident.label) < prev.labels.count(ident.label):
+                ident.lose(k, "cutoff")
+            else:
+                ident.lose(k, "unmatched")
+            alive.remove(ident)
+            done.append(ident)
+        for j in result["unmatched_destination"]:
+            if j not in claimed:
+                alive.append(_Identity(nxt.modes[j].label, k, j, steps))
+    identities = sorted(alive + done, key=lambda t: (t.born, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
+
+
+def sweep_wavelength(
+    stack: Stack, request: GuidedRequest, wavelengths_m: Sequence[float]
+) -> GuidedSweep:
+    """Enumerate the guided modes of `stack` at each wavelength and follow them.
+
+    Identity is the label and order within a family: TE or TM modes of a
+    separable stack are ordered by node count and cannot cross one another,
+    and a TE/TM crossing is separated by label. Bases holding hybrid modes
+    raise `InvalidInput`: same-family crossings occur there, and identity
+    across wavelengths would need evidence not yet available. A mode lost to
+    cutoff is certified absent; one lost in an incomplete basis is
+    "unresolved". Modes appearing later are followed from where they appear.
+    """
+    wavelengths = [float(w) for w in wavelengths_m]
+    if not wavelengths:
+        raise InvalidInput("at least one wavelength is required")
+    bases = [enumerate_guided_modes(stack, replace(request, wavelength_m=w)) for w in wavelengths]
+    for k, b in enumerate(bases):
+        if "hybrid" in b.labels:
+            raise InvalidInput(
+                f"the basis at {wavelengths[k]} m holds hybrid modes: wavelength identity by "
+                "family and order holds only for TE and TM of a separable stack"
+            )
+    steps = len(bases)
+    tracked: dict[tuple[str, int], _Identity] = {}
+    for k, b in enumerate(bases):
+        orders: dict[str, int] = {}
+        present = set()
+        for i, m in enumerate(b.modes):
+            order = orders.get(m.label, 0)
+            orders[m.label] = order + 1
+            key = (m.label, order)
+            present.add(key)
+            ident = tracked.get(key)
+            if ident is None:
+                if b.is_complete or all(
+                    g.abs_beta_rad_per_m[1] < abs(m.beta_rad_per_m) for g in b.unresolved
+                ):
+                    tracked[key] = _Identity(m.label, k, i, steps)
+            elif ident.lost_at is None:
+                ident.indices[k] = i
+        for key, ident in tracked.items():
+            if ident.lost_at is None and ident.born < k and ident.indices[k] is None:
+                try:
+                    b.mode(*key)
+                except ModeAbsent:
+                    ident.lose(k, "cutoff")
+                except EnumerationIncomplete:
+                    ident.lose(k, "unresolved")
+                else:  # present in the basis but its order is not certified
+                    ident.lose(k, "unresolved")
+            elif ident.lost_at is None and key in present and not b.is_complete:
+                # Keep only orders the basis certifies.
+                try:
+                    b.mode(*key)
+                except EnumerationIncomplete:
+                    ident.indices[k] = None
+                    ident.lose(k, "unresolved")
+    identities = sorted(tracked.values(), key=lambda t: (t.born, t.label, t.indices[t.born]))
+    return GuidedSweep(tuple(bases), tuple(t.frozen() for t in identities))
 
 
 # ---------------------------------------------------------------- modal bases

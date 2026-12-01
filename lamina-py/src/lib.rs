@@ -17,6 +17,7 @@ mod records;
 mod sens;
 mod solve;
 mod tabulated;
+mod track;
 
 use lamina_mode::Complex;
 use records as rec;
@@ -506,6 +507,40 @@ fn normalise_modal_basis_input(input_json: &str) -> PyResult<String> {
     json(&basis::normalise(input).map_err(raise)?)
 }
 
+/// Overlap correspondences from `previous` to `next` (one wavelength),
+/// breaking ties with predictions along a serialised parameter stepped by
+/// `increment` (SI), as JSON.
+#[pyfunction]
+#[pyo3(signature = (previous, next, parameter_json, increment, origins_m, minimum_overlap_w_per_m, ambiguity_margin))]
+#[allow(clippy::too_many_arguments)]
+fn match_guided(
+    py: Python<'_>,
+    previous: PyRef<'_, NativeBasis>,
+    next: PyRef<'_, NativeBasis>,
+    parameter_json: Option<&str>,
+    increment: f64,
+    origins_m: [f64; 2],
+    minimum_overlap_w_per_m: f64,
+    ambiguity_margin: f64,
+) -> PyResult<String> {
+    let parameter = parameter_json.map(parameter).transpose()?;
+    let (a, b) = (&previous.solved, &next.solved);
+    let result = py
+        .detach(|| {
+            track::match_bases(
+                a,
+                b,
+                parameter,
+                increment,
+                origins_m,
+                minimum_overlap_w_per_m,
+                ambiguity_margin,
+            )
+        })
+        .map_err(raise)?;
+    serde_json::to_string(&result).map_err(|e| SchemaError::new_err(e.to_string()))
+}
+
 /// Power overlap of two modes, serialised.
 #[pyfunction]
 fn power_overlap(
@@ -686,6 +721,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeBasis>()?;
     m.add_class::<NativeModalBasis>()?;
     m.add_function(wrap_pyfunction!(modal_basis, m)?)?;
+    m.add_function(wrap_pyfunction!(match_guided, m)?)?;
     m.add_function(wrap_pyfunction!(basis_pairing, m)?)?;
     m.add_function(wrap_pyfunction!(normalise_modal_basis_input, m)?)?;
     m.add_function(wrap_pyfunction!(chart_window_covering, m)?)?;
