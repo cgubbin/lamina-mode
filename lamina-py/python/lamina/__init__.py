@@ -36,6 +36,22 @@ from ._native import (
     UnsupportedTermination,
 )
 
+
+class ModeAbsent(LaminaError):
+    """The requested mode does not exist: the enumeration is certified complete
+    and holds fewer modes of that family. This is physics, not a failure."""
+
+
+class EnumerationIncomplete(LaminaError):
+    """The enumeration is not certified complete, so a mode's existence or order
+    cannot be decided. `gaps` holds the unresolved intervals and `completeness`
+    the basis's completeness."""
+
+    def __init__(self, message: str, completeness: str, gaps: tuple[Any, ...]) -> None:
+        super().__init__(message)
+        self.completeness = completeness
+        self.gaps = gaps
+
 __all__ = [
     "SCHEMA_VERSION",
     "CONVENTIONS",
@@ -98,6 +114,8 @@ __all__ = [
     "LaminaError",
     "SchemaError",
     "InvalidInput",
+    "ModeAbsent",
+    "EnumerationIncomplete",
     "UnsupportedTermination",
     "EnumerationFailed",
     "FieldsFailed",
@@ -199,6 +217,17 @@ class Material:
     @property
     def refractive_index(self) -> float:
         return math.sqrt(self.relative_permittivity * self.relative_permeability)
+
+    @classmethod
+    def from_index(cls, n: float) -> Material:
+        """A nonmagnetic material of real refractive index `n`: ε = n².
+
+        A bare number given as a material is a relative permittivity, not an
+        index: `Stack(left=1.444**2, ...)` or `Material.from_index(1.444)`."""
+        n = float(n)
+        if not (math.isfinite(n) and n > 0):
+            raise InvalidInput(f"a refractive index must be finite and positive, got {n}")
+        return cls(n * n)
 
     def refractive_index_at(self, wavelength_m: float) -> float:
         return self.refractive_index
@@ -681,6 +710,12 @@ class Layer:
 
     def to_dict(self) -> dict[str, Any]:
         return {"material": self.material.to_dict(), "thickness_m": self.thickness_m}
+
+    @classmethod
+    def from_index(cls, n: float, thickness_m: float) -> Layer:
+        """A nonmagnetic layer of real refractive index `n` (ε = n²). A bare
+        number given as a layer material is a permittivity, not an index."""
+        return cls(Material.from_index(n), thickness_m)
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> Layer:
@@ -1199,6 +1234,66 @@ class GuidedBasis(_Record):
         """Each mode's label: "TE", "TM" or "hybrid"."""
         return tuple(m.label for m in self.modes)
 
+    def mode(self, family: Literal["TE", "TM", "hybrid"], order: int) -> Mode:
+        """The mode of `family` with the given `order` (0 the fundamental), in
+        this basis's descending-|β| order.
+
+        Raises `ModeAbsent` when the enumeration is certified complete and holds
+        fewer modes of `family`: the mode does not exist. Raises
+        `EnumerationIncomplete` when the answer is not certified: the count
+        failed, or an unresolved gap lies above the candidate's |β| (where a
+        higher mode of the family could hide), or the candidate is missing from
+        an incomplete basis. A mode is never chosen by order alone.
+        """
+        if family not in ("TE", "TM", "hybrid"):
+            raise InvalidInput(f'family must be "TE", "TM" or "hybrid", got {family!r}')
+        order = int(order)
+        if order < 0:
+            raise InvalidInput(f"order must be non-negative, got {order}")
+        of_family = [m for m in self.modes if m.label == family]
+        candidate = of_family[order] if order < len(of_family) else None
+        if self.is_complete:
+            if candidate is None:
+                raise ModeAbsent(
+                    f"{family}{order} does not exist: the complete enumeration holds "
+                    f"{len(of_family)} {family} mode(s)"
+                )
+            return candidate
+        # Not certified: the order holds only if no gap lies above the candidate.
+        if (
+            self.completeness == "partial"
+            and candidate is not None
+            and all(g.abs_beta_rad_per_m[1] < abs(candidate.beta_rad_per_m) for g in self.unresolved)
+        ):
+            return candidate
+        raise EnumerationIncomplete(
+            f"{family}{order} cannot be certified: completeness is {self.completeness!r} "
+            f"with {len(self.unresolved)} unresolved interval(s)",
+            self.completeness,
+            self.unresolved,
+        )
+
+    def power_fractions(self, mode_index: int) -> np.ndarray:
+        """The fraction of one mode's power in each region (left exterior, layers,
+        right exterior), from closed-form flux integrals; the fractions sum to
+        one. Unlike `sensitivity(...).power_fractions`, this needs no parameter
+        and holds for modes solved on the coupled channel."""
+        flux = self.field_integrals(int(mode_index)).values[0].real
+        return _readonly(flux / flux.sum())
+
+    def n_eff_sensitivity(self, mode_index: int, parameter: Parameter) -> complex:
+        """dn_eff/dp of one mode per the parameter's SI unit, from dβ/dp.
+
+        At fixed wavelength dn_eff/dp = (dβ/dp)/k0. For `Parameter.wavelength()`,
+        n_eff = βλ/(2π) also varies through k0: dn_eff/dλ = (dβ/dλ)/k0 + n_eff/λ.
+        """
+        s = self.sensitivity(mode_index, parameter)
+        k0 = self.k0_rad_per_m
+        rate = s.dbeta_rad_per_m / k0
+        if parameter.kind == "wavelength":
+            rate += (s.beta_rad_per_m / k0) / self.input.request.wavelength_m
+        return complex(rate)
+
     def __len__(self) -> int:
         return len(self.modes)
 
@@ -1372,6 +1467,10 @@ class GuidedBasis(_Record):
     ) -> FieldProjection:
         """Project a supplied field onto this complete basis.
 
+        The modes are unit-power profiles and the pairing is the conjugated power
+        overlap, the form that matches that normalisation (see
+        `PowerNormalisation`).
+
         `field(z_m, side)` returns `(E, H)`: E in V/m and H in A/m, each three
         complex components (x, y, z), at position `z_m` in the field's own
         coordinate. `side` is "left" (the limit from -z), "right" (the limit from
@@ -1457,6 +1556,13 @@ class GuidedBasis(_Record):
 @dataclass(frozen=True)
 class PowerNormalisation:
     """How a profile was scaled to unit longitudinal power.
+
+    Normalisation and pairing go together: unit-power guided profiles pair under
+    the conjugated power overlap (`power_overlap`, `GuidedBasis.project_field`),
+    and modal-basis modes, normalised to unit unconjugated self-pairing (the pole
+    residue), pair under the unconjugated form (`ModalBasis.project_field`, the
+    "cross" field integral). For a lossless guided mode the two norms differ by
+    `bilinear_norm_w_per_m`, a recorded factor and phase.
 
     `phase_reference_component` names the left-interface field made real and
     positive: "Ey+Z0Hy", or "Ex+Z0Hx" where that vanishes. `bilinear_norm_w_per_m`
@@ -2506,18 +2612,27 @@ def reciprocity(
 # ---------------------------------------------------------------- entry point
 
 
-def enumerate_guided_modes(stack: Stack, request: GuidedRequest) -> GuidedBasis:
+def enumerate_guided_modes(stack: Stack, request: GuidedRequest, strict: bool = False) -> GuidedBasis:
     """Enumerate the guided modes of `stack` for `request`.
 
     Partial coverage is a result, not an error: read `completeness`,
-    `expected`, `found` and `unresolved` together. Invalid inputs raise
-    `InvalidInput`, and a stack closed by a `Pml` raises its subclass
-    `UnsupportedTermination`; a failed enumeration raises `EnumerationFailed`.
+    `expected`, `found` and `unresolved` together. With `strict`, a result that
+    is not certified complete raises `EnumerationIncomplete` (carrying its
+    gaps) instead. Invalid inputs raise `InvalidInput`, and a stack closed by a
+    `Pml` raises its subclass `UnsupportedTermination`; a failed enumeration
+    raises `EnumerationFailed`.
     """
     resolved = GuidedInput.resolve(stack, request)
     native = _native.enumerate_guided_modes(resolved.to_json())
     basis = GuidedBasis.from_dict(json.loads(native.record_json()))
     object.__setattr__(basis, "_native", native)
+    if strict and not basis.is_complete:
+        raise EnumerationIncomplete(
+            f"enumeration is {basis.completeness!r}: expected {basis.expected}, found "
+            f"{basis.found}, {len(basis.unresolved)} unresolved interval(s)",
+            basis.completeness,
+            basis.unresolved,
+        )
     return basis
 
 
@@ -2880,6 +2995,10 @@ class ModalBasis(_Record):
         exterior: tuple[Sequence[ExteriorWave], Sequence[ExteriorWave]] = ((), ()),
     ) -> BasisProjection:
         """Expand a supplied field F in this basis's normalised modes f_m.
+
+        The modes are normalised to unit unconjugated self-pairing and the
+        pairing is the unconjugated form, the one that matches that
+        normalisation (see `PowerNormalisation`).
 
         Solves G a = b with G[m, n] = ⟨f_m, f_n⟩ and b[m] = ⟨f_m, F⟩, both under
         the unconjugated pairing of `definitions`, on the basis's partition with

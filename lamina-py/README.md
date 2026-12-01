@@ -96,6 +96,16 @@ modal basis (below).
 
 ## Pairings
 
+Each normalisation has its matching pairing. Guided profiles are scaled to
+unit power, ½ Re ∫ (E × H*) · x dz = ±1 W/m; pair them with the conjugated
+power overlap (`power_overlap`, `GuidedBasis.project_field`). Modal-basis modes
+are normalised to unit unconjugated self-pairing, ¼ ∫ (E × H + E × H) · x dz =
+1 W/m (the pole residue); pair them with the unconjugated form
+(`ModalBasis.project_field`, the `"cross"` field integral). Mixing the two
+gives coefficients that are wrong by a phase and, for lossy or leaky modes, in
+magnitude. For a lossless guided mode the norms differ by the recorded
+`bilinear_norm_w_per_m`.
+
 Modes pair with each other, from one basis or from two stacks at one wavelength, and with supplied fields:
 
 ```python
