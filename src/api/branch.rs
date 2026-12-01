@@ -48,6 +48,20 @@ pub enum BranchFailure {
     },
     #[error("the roots in the corrector region could not be counted ({0:?})")]
     Uncounted(RootCountFailure),
+    /// A crowded corrector region still holds several roots at the smallest
+    /// radius allowed (the minimum step): the branch's neighbour cannot be
+    /// separated from it, so no root is accepted.
+    #[error("{zeros} roots remain within radius {radius} of the prediction: neighbour unresolved")]
+    NeighbourUnresolved {
+        /// The smallest radius tried, in the station's native chart.
+        radius: f64,
+        zeros: usize,
+        bounds: Rect<f64>,
+    },
+    /// A declared singularity or exclusion lies closer to the prediction
+    /// than twice the minimum step.
+    #[error("a declared exclusion ({reason:?}) lies within {distance} of the prediction")]
+    SingularityTooClose { distance: f64, reason: String },
 }
 
 /// Why the roots in a corrector region could not be counted.
@@ -64,19 +78,34 @@ impl BranchTrace {
     /// Refused steps and the stop whose corrector region held several roots:
     /// near-degenerate neighbours of the branch, as (attempted control
     /// coordinate, root count, region in the native chart).
+    ///
+    /// Charts that were crowded and then shrunk to one root (see
+    /// [`BranchTrace::shrinks`]) are included.
     pub fn near_degenerate(&self) -> Vec<(f64, usize, Rect<f64>)> {
         self.retries
             .iter()
             .map(|(at, cause)| (*at, cause))
             .chain(self.stop.iter().map(|stop| (stop.attempted, &stop.cause)))
             .filter_map(|(at, cause)| match cause {
-                BranchFailure::RootCount { zeros, bounds } if *zeros > 1 => {
+                BranchFailure::RootCount { zeros, bounds }
+                | BranchFailure::NeighbourUnresolved { zeros, bounds, .. }
+                    if *zeros > 1 =>
+                {
                     Some((at, *zeros, *bounds))
                 }
                 _ => None,
             })
+            .chain(self.shrinks.iter().copied())
             .collect()
     }
+}
+
+/// Distance from `z` to the rectangle `r` (zero inside it).
+fn distance_to(z: Complex, r: crate::conformal::ConformalRegion<f64>) -> f64 {
+    let ((x0, x1), (y0, y1)) = (r.real_bounds(), r.imaginary_bounds());
+    let dx = (x0 - z.re).max(z.re - x1).max(0.);
+    let dy = (y0 - z.im).max(z.im - y1).max(0.);
+    dx.hypot(dy)
 }
 
 /// Require the corrector region to hold exactly one root.
@@ -110,6 +139,13 @@ pub struct BranchTrace {
     pub destinations: Vec<f64>,
     /// Failed attempted coordinates and causes for intervals later subdivided.
     pub retries: Vec<(f64, BranchFailure)>,
+    /// The station radius used for each accepted point after the seed, in
+    /// the station's native chart: the caller's largest radius, capped near
+    /// declared singularities and halved while the chart was crowded.
+    pub radii: Vec<f64>,
+    /// Crowded charts that were shrunk until they held one root: (attempted
+    /// control coordinate, root count, region in the native chart).
+    pub shrinks: Vec<(f64, usize, Rect<f64>)>,
     pub stop: Option<BranchStop>,
 }
 
@@ -188,17 +224,62 @@ impl ModePoint {
             points: vec![self.clone()],
             destinations: vec![],
             retries: vec![],
+            radii: vec![],
+            shrinks: vec![],
             stop: None,
         };
+        // N5: the working radius, halved (for the rest of the trace) whenever a
+        // chart is crowded. The crowded step is also subdivided, so the
+        // prediction error (quadratic in the step) falls faster than the
+        // radius and the one root then counted is the branch's own.
+        let mut radius = settings.radius;
         for &requested in targets {
             let mut pending = vec![requested];
             let mut retries = settings.retries;
             while let Some(target) = pending.pop() {
                 let last = trace.points.last().unwrap();
-                match last.branch_step(backend.clone(), target, settings, config) {
-                    Ok(point) => {
+                match last.branch_step(backend.clone(), target, settings, radius, config) {
+                    Ok((point, radius)) => {
                         trace.destinations.push(requested);
+                        trace.radii.push(radius);
                         trace.points.push(point)
+                    }
+                    // Neither a smaller step nor a smaller chart separates
+                    // these: stop rather than spend the retries.
+                    Err(
+                        cause @ (BranchFailure::NeighbourUnresolved { .. }
+                        | BranchFailure::SingularityTooClose { .. }),
+                    ) => {
+                        trace.stop = Some(BranchStop {
+                            requested,
+                            attempted: target,
+                            cause,
+                        });
+                        return Ok(trace);
+                    }
+                    Err(BranchFailure::RootCount { zeros, bounds }) if zeros > 1 => {
+                        let here = control_value(last);
+                        let mid = here + (target - here) * 0.5;
+                        let cannot_split = retries == 0
+                            || mid == target
+                            || mid == here
+                            || (mid - here).abs() < settings.minimum_step;
+                        if 0.5 * radius < settings.minimum_step || cannot_split {
+                            trace.stop = Some(BranchStop {
+                                requested,
+                                attempted: target,
+                                cause: BranchFailure::NeighbourUnresolved {
+                                    radius,
+                                    zeros,
+                                    bounds,
+                                },
+                            });
+                            return Ok(trace);
+                        }
+                        retries -= 1;
+                        trace.shrinks.push((target, zeros, bounds));
+                        radius *= 0.5;
+                        pending.extend([target, mid]);
                     }
                     Err(cause) => {
                         let here = control_value(last);
@@ -224,13 +305,17 @@ impl ModePoint {
         }
         Ok(trace)
     }
+    /// One step to `target` with station radius `radius`, capped at half the
+    /// distance to the nearest declared exclusion (frequency stations).
+    /// Returns the accepted point and the radius used.
     fn branch_step<B, E>(
         &self,
         backend: B,
         target: f64,
         s: BranchSettings,
+        radius: f64,
         config: crate::refinement::ValidatedConfig,
-    ) -> Result<Self, BranchFailure>
+    ) -> Result<(Self, f64), BranchFailure>
     where
         B: Backend<p::J, ComplexPlane, Entries = E> + ModalDerivativeBackend + Clone,
         E: ProjectPlaneWaveModeDeterminant<Determinant = PlaneWaveDeterminant<p::J>>,
@@ -239,18 +324,39 @@ impl ModePoint {
         let control = if spatial { Control::K0 } else { Control::Beta };
         let slope = self.slope(backend.clone(), control, &s)?;
         let prediction = self.physical_coordinate() + slope * (target - control_value(self));
-        self.station(
+        let mut radius = radius;
+        // N4: frequency stations stay clear of declared exclusions in k0.
+        if !spatial
+            && let Some(frequency) = self.provenance().frequency()
+            && let Some((distance, reason)) = frequency
+                .exclusions
+                .iter()
+                .map(|e| {
+                    (
+                        distance_to(prediction, e.region.bounds()),
+                        format!("{:?}", e.reason),
+                    )
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            if 0.5 * distance < s.minimum_step {
+                return Err(BranchFailure::SingularityTooClose { distance, reason });
+            }
+            radius = radius.min(0.5 * distance);
+        }
+        let point = self.station(
             backend,
             Station {
                 control,
                 target,
                 prediction,
-                radius: s.radius,
+                radius,
                 frequency: None,
                 domain_assumption: s.domain_assumption,
             },
             config,
-        )
+        )?;
+        Ok((point, radius))
     }
 
     /// The rate of the free coordinate per unit of `control` at this point:
