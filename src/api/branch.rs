@@ -566,3 +566,48 @@ impl ModePoint {
         })
     }
 }
+
+/// Continue mode `index` of a complete guided basis over strictly monotone
+/// control targets (k0 in cm⁻¹ for guided points), as
+/// [`ModePoint::continue_with`], with a largest station radius taken from the
+/// certified ladder: half the smaller native-chart distance from the mode to
+/// its neighbours above and below in `basis`, capped by `settings.radius`. A
+/// mode without a neighbour on one side uses the other; a one-mode basis uses
+/// `settings.radius`. Crowded stations then shrink further (N5).
+///
+/// An incomplete basis is refused with [`BranchFailure::InvalidRequest`]: its
+/// ladder, and so the distance to the neighbours, is not certified.
+pub fn continue_guided_mode<B, E>(
+    basis: &GuidedBasis,
+    index: usize,
+    backend: B,
+    targets: &[f64],
+    settings: BranchSettings,
+) -> Result<BranchTrace, BranchFailure>
+where
+    B: Backend<p::J, ComplexPlane, Entries = E> + ModalDerivativeBackend + Clone,
+    E: ProjectPlaneWaveModeDeterminant<Determinant = PlaneWaveDeterminant<p::J>>,
+{
+    if !basis.is_complete() || index >= basis.modes.len() {
+        return Err(BranchFailure::InvalidRequest);
+    }
+    basis.modes[index].continue_with(
+        backend,
+        targets,
+        BranchSettings {
+            radius: ladder_radius(basis, index, settings.radius),
+            ..settings
+        },
+    )
+}
+
+/// Half the native-chart distance to the nearer ladder neighbour, capped.
+fn ladder_radius(basis: &GuidedBasis, index: usize, cap: f64) -> f64 {
+    let z = basis.modes[index].native_coordinate();
+    [index.checked_sub(1), Some(index + 1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| basis.modes.get(j))
+        .map(|m| 0.5 * (m.native_coordinate() - z).norm())
+        .fold(cap, f64::min)
+}
