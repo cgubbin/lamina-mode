@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "argloc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795789336,
+        "narHash": "sha256-mfk0VVBTOEOH5yPrjosthg8OtOOITIC+I5jiN+W8Gog=",
+        "owner": "cgubbin",
+        "repo": "argloc",
+        "rev": "2489039e49056b89163bf2f31d76e8ede6ce3278",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cgubbin",
+        "repo": "argloc",
+        "rev": "2489039e49056b89163bf2f31d76e8ede6ce3278",
+        "type": "github"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1785782307,
@@ -36,6 +53,57 @@
         "type": "github"
       }
     },
+    "lamina-core": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796065611,
+        "narHash": "sha256-EilqKVJI75j2N+MHtdhOEzirb+tY9G7eLtODzJWEtVc=",
+        "owner": "cgubbin",
+        "repo": "lamina-core",
+        "rev": "31d8f0fae5075d2ee08d789f5e93556fc0976e60",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cgubbin",
+        "repo": "lamina-core",
+        "rev": "31d8f0fae5075d2ee08d789f5e93556fc0976e60",
+        "type": "github"
+      }
+    },
+    "lamina-materials": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795982504,
+        "narHash": "sha256-S/jSwq921aLlnog/iwfxjH1NT8113Pr2z7TczVnKQ0A=",
+        "owner": "cgubbin",
+        "repo": "lamina-materials",
+        "rev": "0169f8ff1ca4d9cd106c9e4e9a02170ca717bc68",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cgubbin",
+        "repo": "lamina-materials",
+        "rev": "0169f8ff1ca4d9cd106c9e4e9a02170ca717bc68",
+        "type": "github"
+      }
+    },
+    "lamina-units": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795982470,
+        "narHash": "sha256-Gikekl389X+7mYZ0C+Om6OA7qzgyxYLy9c/qgUx3lAY=",
+        "owner": "cgubbin",
+        "repo": "lamina-units",
+        "rev": "8caef3a00d36866cfb05d9aad452f5f7bd4fb91d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cgubbin",
+        "repo": "lamina-units",
+        "rev": "8caef3a00d36866cfb05d9aad452f5f7bd4fb91d",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1786535285,
@@ -54,8 +122,12 @@
     },
     "root": {
       "inputs": {
+        "argloc": "argloc",
         "crane": "crane",
         "fenix": "fenix",
+        "lamina-core": "lamina-core",
+        "lamina-materials": "lamina-materials",
+        "lamina-units": "lamina-units",
         "nixpkgs": "nixpkgs"
       }
     },
