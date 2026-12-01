@@ -1439,7 +1439,11 @@ class GuidedBasis(_Record):
           V²/m on f = (Ex, Ey, Ez, Z0Hx, Z0Hy, Z0Hz), W a 6 × 6 complex array
           whose rows index the first mode, f_a conjugated when `conjugate`.
 
-        Integrals are exact (not sampled). A side closed by a PML raises
+        Integrals are exact (not sampled). For nearly degenerate modes (weakly
+        coupled guides) each mode's field is uncertain by about its root error
+        over the splitting: unit power holds to 1e-11 or better at
+        splitting/β above 2e-4, degrading to about 1e-8 at 5e-7; a pair too
+        close to resolve leaves the basis incomplete. A side closed by a PML raises
         `UnsupportedTermination`; a malformed or non-finite weight `InvalidInput`.
         """
         second = first_mode if second_mode is None else second_mode
@@ -3164,10 +3168,15 @@ class ModalBasis(_Record):
         `GuidedBasis.field_integrals`.
 
         Leaky modes (fields growing into an open exterior) and ill-conditioned
-        modes raise `InvalidInput`; a PML side raises `UnsupportedTermination`. For nearly degenerate
-        modes the integrals and sampled profiles agree only to about
-        6e-17 cm^-2 / split^2 in relative terms, split being the separation of
-        the closest propagation constants in cm^-1.
+        modes raise `InvalidInput`; a PML side raises `UnsupportedTermination`.
+
+        Nearly degenerate modes (a weakly coupled pair) are individually
+        ill-conditioned: their roots are pinned only to the characteristic's
+        residual floor, and each mode's field is uncertain by about that error
+        over their splitting. Integrals and sampled profiles then agree to
+        roughly 1e-8 at splitting/β ≈ 5e-7 and to 1e-11 or better above
+        splitting/β ≈ 2e-4 (any coupler with a coupling length under a
+        millimetre). Their span stays well conditioned.
         """
         second = first_mode if second_mode is None else second_mode
         text = self._solver().field_integrals(int(first_mode), int(second), _form_specs(forms))

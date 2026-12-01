@@ -600,7 +600,8 @@ fn default_gap_and_threshold_separate_the_fixtures() {
 /// field from the same root with a sensitivity that grows as the split
 /// shrinks; measured on the twin, |closed − 1| ≈ 6e-17 cm⁻² / split² (2e-9
 /// at split 1.7e-4, 6e-6 at 3.1e-6). The tolerance follows that law with a
-/// 20× margin; see the near-degenerate conditioning spike in tasks.md.
+/// 20× margin. Spike 2.4 (design.md, "Near-degenerate conditioning") traces
+/// it to the root's conditioning, not to either reconstruction.
 #[test]
 fn basis_field_integrals_reproduce_the_unconjugated_pairing() {
     let backend = Scatter2::new();

@@ -134,3 +134,31 @@ def test_modal_basis_refuses_leaky_modes_and_pml_sides():
     p = lamina.modal_basis(pml, MB_WAVELENGTH, "TE", window)
     with pytest.raises(lamina.UnsupportedTermination):
         p.field_integrals(0)
+
+
+@pytest.mark.parametrize(("gap", "closed_tol", "sampled_tol"), [(0.2e-6, 1e-13, 1e-9), (0.5e-6, 1e-12, 1e-9), (1.0e-6, 1e-6, 1e-6)])
+def test_coupler_supermodes_keep_unit_power(gap, closed_tol, sampled_tol):
+    """Spike 2.4: near-degenerate supermodes of a Si/SiO2 coupler. Closed-form
+    and sampled power stay at 1 W/m to ~1e-11 for practical gaps and degrade
+    only as splitting/beta approaches 1e-6 (design.md, near-degenerate
+    conditioning)."""
+    w, si, ox, lam = 0.45e-6, 12.11, 2.085, 1.55e-6
+    stack = lamina.Stack(left=ox, layers=[(si, w), (ox, gap), (si, w)], right=ox)
+    b = lamina.enumerate_guided_modes(stack, lamina.GuidedRequest(wavelength_m=lam, family="TE"))
+    assert b.is_complete
+    edges = [0.0, w, w + gap, 2 * w + gap]
+    for m in (0, 1):
+        n = b.modes[m].n_eff.real
+        reach = 40 / (b.k0_rad_per_m * math.sqrt(n * n - ox))
+        spans = [(-reach, 0.0)] + [(edges[i], edges[i + 1]) for i in range(3)] + [(edges[3], edges[3] + reach)]
+        power = 0.0
+        for a, c in spans:
+            z = np.linspace(a, c, 4001)
+            e, h = (x.copy() for x in b.field_arrays(z, modes=[m]))
+            end = b.field_arrays([c], modes=[m], side="-z")
+            e[0, -1], h[0, -1] = end[0][0, 0], end[1][0, 0]
+            s_x = 0.5 * np.real(e[0, :, 1] * np.conj(h[0, :, 2]) - e[0, :, 2] * np.conj(h[0, :, 1]))
+            step = (c - a) / (len(z) - 1)
+            power += step / 3 * (s_x[0] + 4 * s_x[1:-1:2].sum() + 2 * s_x[2:-1:2].sum() + s_x[-1])
+        assert abs(power - 1) < sampled_tol
+        assert abs(b.field_integrals(m).values[0].real.sum() - 1) < closed_tol
