@@ -1,0 +1,5 @@
+mkdocs==1.6.1
+mkdocs-material==9.6.23
+lamina-py==0.3.0
+numpy==2.4.4
+matplotlib==3.10.5

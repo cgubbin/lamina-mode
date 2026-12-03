@@ -1,0 +1,10 @@
+{
+  "reference_wavenumber_per_cm": 829.0767638140434,
+  "reference_beta_per_um": 0.7241157926683636,
+  "matching_equation_residual": [
+    2.9976021664879227e-15,
+    -5.262457136723242e-14
+  ],
+  "frequency_difference_per_cm": 1.1368683772161603e-13,
+  "beta_difference_per_um": 2.3092638912203256e-14
+}

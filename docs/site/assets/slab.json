@@ -1,0 +1,31 @@
+{
+  "wavelength_m": 1.55e-06,
+  "thickness_m": 3e-07,
+  "core_index": 2,
+  "exterior_index": 1,
+  "n_eff": 1.558750194852056,
+  "analytic_n_eff": 1.5587501948516282,
+  "sensitivity_per_m": 1413651.7306453101,
+  "finite_difference_checks": [
+    {
+      "step_m": 1e-09,
+      "derivative_per_m": 1413655.7609417676,
+      "relative_error": 2.8509825794405316e-06
+    },
+    {
+      "step_m": 3e-10,
+      "derivative_per_m": 1413652.0927302924,
+      "relative_error": 2.5613450213295085e-07
+    },
+    {
+      "step_m": 1e-10,
+      "derivative_per_m": 1413651.7708074336,
+      "relative_error": 2.841019654010211e-08
+    }
+  ],
+  "field_shape": [
+    1,
+    401,
+    3
+  ]
+}

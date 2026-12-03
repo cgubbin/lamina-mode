@@ -1,0 +1,264 @@
+[
+  {
+    "theta_deg": 0.0,
+    "relative_beta_error": 4.076687305025678e-15,
+    "relative_matching_singular_value": 9.237118688008536e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.8056032739856054
+    ]
+  },
+  {
+    "theta_deg": 1.0,
+    "relative_beta_error": 7.138180677952716e-15,
+    "relative_matching_singular_value": 1.5748265953261544e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.8056032739856067
+    ]
+  },
+  {
+    "theta_deg": 2.0,
+    "relative_beta_error": 3.745311755862097e-15,
+    "relative_matching_singular_value": 8.374350947207631e-16,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.3908740737195595,
+      2.805603273985606
+    ]
+  },
+  {
+    "theta_deg": 3.0,
+    "relative_beta_error": 5.690617308146907e-15,
+    "relative_matching_singular_value": 1.2997999284186695e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.805603273985604
+    ]
+  },
+  {
+    "theta_deg": 4.0,
+    "relative_beta_error": 9.140903308806784e-15,
+    "relative_matching_singular_value": 2.031064354665221e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719557,
+      2.8056032739856036
+    ]
+  },
+  {
+    "theta_deg": 5.0,
+    "relative_beta_error": 3.215779501245666e-15,
+    "relative_matching_singular_value": 7.704970392956085e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.8056032739856067
+    ]
+  },
+  {
+    "theta_deg": 6.0,
+    "relative_beta_error": 1.120988368910612e-14,
+    "relative_matching_singular_value": 2.4418812118162433e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.805603273985604
+    ]
+  },
+  {
+    "theta_deg": 7.0,
+    "relative_beta_error": 8.848868123244127e-15,
+    "relative_matching_singular_value": 1.9906242182012796e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.8056032739856045
+    ]
+  },
+  {
+    "theta_deg": 8.0,
+    "relative_beta_error": 6.5772730845382315e-15,
+    "relative_matching_singular_value": 1.4498493993037575e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.8056032739856063
+    ]
+  },
+  {
+    "theta_deg": 9.0,
+    "relative_beta_error": 8.660309791248799e-15,
+    "relative_matching_singular_value": 1.930562827966827e-15,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.3908740737195595,
+      2.8056032739856063
+    ]
+  },
+  {
+    "theta_deg": 10.0,
+    "relative_beta_error": 9.606426448189317e-16,
+    "relative_matching_singular_value": 1.6619917014144409e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.805603273985604
+    ]
+  },
+  {
+    "theta_deg": 11.0,
+    "relative_beta_error": 4.617912380276779e-15,
+    "relative_matching_singular_value": 1.0956580028921212e-15,
+    "tensor_eigenvalues": [
+      -4.390874073719561,
+      -4.3908740737195595,
+      2.805603273985606
+    ]
+  },
+  {
+    "theta_deg": 12.0,
+    "relative_beta_error": 4.561080893549493e-15,
+    "relative_matching_singular_value": 1.0880935716113135e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719557,
+      2.805603273985607
+    ]
+  },
+  {
+    "theta_deg": 13.0,
+    "relative_beta_error": 2.8797726540006507e-15,
+    "relative_matching_singular_value": 6.619465548372979e-16,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.3908740737195595,
+      2.805603273985606
+    ]
+  },
+  {
+    "theta_deg": 14.0,
+    "relative_beta_error": 2.0383572311673457e-15,
+    "relative_matching_singular_value": 4.818551088275788e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719557,
+      2.8056032739856054
+    ]
+  },
+  {
+    "theta_deg": 15.0,
+    "relative_beta_error": 1.3325183497596337e-16,
+    "relative_matching_singular_value": 5.911593024690341e-17,
+    "tensor_eigenvalues": [
+      -4.390874073719562,
+      -4.3908740737195595,
+      2.805603273985608
+    ]
+  },
+  {
+    "theta_deg": 16.0,
+    "relative_beta_error": 3.844985395825223e-15,
+    "relative_matching_singular_value": 8.721156647876444e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.8056032739856076
+    ]
+  },
+  {
+    "theta_deg": 17.0,
+    "relative_beta_error": 7.0540954507625374e-15,
+    "relative_matching_singular_value": 1.6900626287815022e-15,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.390874073719559,
+      2.805603273985604
+    ]
+  },
+  {
+    "theta_deg": 18.0,
+    "relative_beta_error": 2.9210504765405e-15,
+    "relative_matching_singular_value": 6.906667791241217e-16,
+    "tensor_eigenvalues": [
+      -4.390874073719561,
+      -4.39087407371956,
+      2.8056032739856045
+    ]
+  },
+  {
+    "theta_deg": 19.0,
+    "relative_beta_error": 5.861336940823564e-15,
+    "relative_matching_singular_value": 1.4836117538245656e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.805603273985605
+    ]
+  },
+  {
+    "theta_deg": 20.0,
+    "relative_beta_error": 3.2411869451487723e-15,
+    "relative_matching_singular_value": 7.813054039403132e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.805603273985606
+    ]
+  },
+  {
+    "theta_deg": 21.0,
+    "relative_beta_error": 8.67544364573226e-15,
+    "relative_matching_singular_value": 2.29214733735882e-15,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.390874073719559,
+      2.8056032739856054
+    ]
+  },
+  {
+    "theta_deg": 22.0,
+    "relative_beta_error": 1.4201310286011452e-15,
+    "relative_matching_singular_value": 3.8630111190287394e-16,
+    "tensor_eigenvalues": [
+      -4.3908740737195595,
+      -4.3908740737195595,
+      2.8056032739856054
+    ]
+  },
+  {
+    "theta_deg": 23.0,
+    "relative_beta_error": 3.938312005344219e-15,
+    "relative_matching_singular_value": 1.125391486965158e-15,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.3908740737195595,
+      2.8056032739856063
+    ]
+  },
+  {
+    "theta_deg": 24.0,
+    "relative_beta_error": 1.0796318653042869e-14,
+    "relative_matching_singular_value": 3.1987832644233514e-15,
+    "tensor_eigenvalues": [
+      -4.39087407371956,
+      -4.3908740737195595,
+      2.8056032739856054
+    ]
+  },
+  {
+    "field_theta_deg": 12,
+    "component_relative_maxwell_errors": [
+      3.356873096762413e-14,
+      1.2381370243047994e-13,
+      2.5862525138594284e-14,
+      1.9092723897962482e-13,
+      1.9817413366126133e-14,
+      1.2449237740182028e-13
+    ],
+    "left_outgoing_boundary_defect": 3.682347984282248e-15
+  }
+]

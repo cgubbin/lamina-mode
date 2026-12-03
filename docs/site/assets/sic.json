@@ -1,0 +1,184 @@
+[
+  {
+    "wavelength_m": 1.08e-05,
+    "epsilon": [
+      -2.4374131369207204,
+      0.1770511771751598
+    ],
+    "beta_rad_per_m": [
+      755492.9330387015,
+      18908.10120288337
+    ],
+    "relative_beta_error": 7.756298132099604e-16,
+    "tm_interface_residual": 7.846743350755104e-16,
+    "power_propagation_length_m": 2.644369176127284e-05
+  },
+  {
+    "wavelength_m": 1.09e-05,
+    "epsilon": [
+      -3.111965037568827,
+      0.2022940345917319
+    ],
+    "beta_rad_per_m": [
+      698783.814734442,
+      10685.065122837632
+    ],
+    "relative_beta_error": 1.7109160446971325e-16,
+    "tm_interface_residual": 9.192671629461934e-17,
+    "power_propagation_length_m": 4.679428662828917e-05
+  },
+  {
+    "wavelength_m": 1.1e-05,
+    "epsilon": [
+      -3.8711369404194675,
+      0.2326880653948017
+    ],
+    "beta_rad_per_m": [
+      662730.1380112242,
+      6902.887222164439
+    ],
+    "relative_beta_error": 3.514728762137221e-16,
+    "tm_interface_residual": 7.783354009734073e-16,
+    "power_propagation_length_m": 7.243345920451272e-05
+  },
+  {
+    "wavelength_m": 1.11e-05,
+    "epsilon": [
+      -4.7317918302620425,
+      0.26968717564351685
+    ],
+    "beta_rad_per_m": [
+      637066.8420864122,
+      4844.645668921885
+    ],
+    "relative_beta_error": 3.6813205982550205e-16,
+    "tm_interface_residual": 1.0961166907834727e-15,
+    "power_propagation_length_m": 0.00010320672225989
+  },
+  {
+    "wavelength_m": 1.12e-05,
+    "epsilon": [
+      -5.715590757382787,
+      0.315289685174962
+    ],
+    "beta_rad_per_m": [
+      617394.2467771949,
+      3597.75443578622
+    ],
+    "relative_beta_error": 1.885559282232318e-16,
+    "tm_interface_residual": 5.639111102295101e-16,
+    "power_propagation_length_m": 0.00013897557738421206
+  },
+  {
+    "wavelength_m": 1.13e-05,
+    "epsilon": [
+      -6.850828405985314,
+      0.3723008045626177
+    ],
+    "beta_rad_per_m": [
+      601507.5451635137,
+      2783.787606700138
+    ],
+    "relative_beta_error": 7.56004616412568e-18,
+    "tm_interface_residual": 3.173380373560087e-16,
+    "power_propagation_length_m": 0.0001796114038285747
+  },
+  {
+    "wavelength_m": 1.14e-05,
+    "epsilon": [
+      -8.175180226781748,
+      0.4447548729171351
+    ],
+    "beta_rad_per_m": [
+      588177.8828864878,
+      2222.291383734702
+    ],
+    "relative_beta_error": 3.9585469859528367e-16,
+    "tm_interface_residual": 2.266953620167862e-15,
+    "power_propagation_length_m": 0.00022499299761479443
+  },
+  {
+    "wavelength_m": 1.15e-05,
+    "epsilon": [
+      -9.739936235069305,
+      0.5386186239781899
+    ],
+    "beta_rad_per_m": [
+      576665.198132217,
+      1818.1464521780601
+    ],
+    "relative_beta_error": 8.075278080536185e-16,
+    "tm_interface_residual": 3.074271231748606e-15,
+    "power_propagation_length_m": 0.00027500534921211754
+  },
+  {
+    "wavelength_m": 1.16e-05,
+    "epsilon": [
+      -11.61675163352377,
+      0.6630107946418486
+    ],
+    "beta_rad_per_m": [
+      566496.63069398,
+      1517.2714547611345
+    ],
+    "relative_beta_error": 1.204099976561354e-18,
+    "tm_interface_residual": 5.257434293139704e-16,
+    "power_propagation_length_m": 0.0003295389222746008
+  },
+  {
+    "wavelength_m": 1.17e-05,
+    "epsilon": [
+      -13.90884818181129,
+      0.8324201094704465
+    ],
+    "beta_rad_per_m": [
+      557355.5643710354,
+      1287.037184055214
+    ],
+    "relative_beta_error": 8.356031079040049e-16,
+    "tm_interface_residual": 4.970764879136937e-15,
+    "power_propagation_length_m": 0.0003884891642559955
+  },
+  {
+    "wavelength_m": 1.18e-05,
+    "epsilon": [
+      -16.770503456710607,
+      1.0709745717307633
+    ],
+    "beta_rad_per_m": [
+      549021.7716560193,
+      1106.7918259944452
+    ],
+    "relative_beta_error": 2.2902675772826695e-16,
+    "tm_interface_residual": 7.291955644649673e-16,
+    "power_propagation_length_m": 0.0004517561372038082
+  },
+  {
+    "wavelength_m": 1.1900000000000001e-05,
+    "epsilon": [
+      -20.442963483785864,
+      1.4212473864780517
+    ],
+    "beta_rad_per_m": [
+      541337.143376705,
+      962.9380225040735
+    ],
+    "relative_beta_error": 1.5008929158789824e-15,
+    "tm_interface_residual": 1.518360255012436e-14,
+    "power_propagation_length_m": 0.0005192442175040241
+  },
+  {
+    "wavelength_m": 1.2e-05,
+    "epsilon": [
+      -25.325483823961623,
+      1.964054538941067
+    ],
+    "beta_rad_per_m": [
+      534185.0853350244,
+      846.2215139806826
+    ],
+    "relative_beta_error": 1.5207015855214573e-15,
+    "tm_interface_residual": 2.110311155768007e-14,
+    "power_propagation_length_m": 0.0005908618390567342
+  }
+]

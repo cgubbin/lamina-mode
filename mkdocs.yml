@@ -1,0 +1,81 @@
+site_name: Lamina
+site_description: Electromagnetic waves, modes and design in layered materials
+site_url: https://cgubbin.github.io/lamina-mode/
+repo_url: https://github.com/cgubbin/lamina-mode
+docs_dir: docs/site
+site_dir: site
+theme:
+  name: material
+  logo: assets/logo.svg
+  font: false
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.arithmatex:
+      generic: true
+extra_css:
+  - assets/vendor/katex/katex.min.css
+  - assets/stylesheets/lamina.css
+extra_javascript:
+  - assets/vendor/katex/katex.min.js
+  - assets/javascripts/math.js
+nav:
+  - Home: index.md
+  - Getting started:
+      - Start here: getting-started/index.md
+      - Your first Python calculation: getting-started/python.md
+      - Your first Rust calculation: getting-started/rust.md
+  - Tutorials:
+      - Choose a tutorial: tutorials/index.md
+      - Guided fields and sensitivity: tutorials/slab.md
+      - Track and characterise modes: tutorials/mode-tracking.md
+      - Follow hybrid dispersion branches: tutorials/hybrid-continuation.md
+      - Anisotropy and hybrid fields: tutorials/anisotropy.md
+      - Rotated hyperbolic polaritons: tutorials/rotated-hyperbolic.md
+      - Zero group velocity and folds: tutorials/stopped-light.md
+      - QNMs and normalisation: tutorials/qnm-normalisation.md
+      - Full tensors and observables: tutorials/full-tensor-observables.md
+      - Film polaritons: tutorials/film-polaritons.md
+      - Cavity polaritons: tutorials/cavity-polaritons.md
+      - Lossy surface polaritons: tutorials/sic.md
+      - Multilayer design: tutorials/layer-design.md
+      - Design API examples: tutorials/design.md
+  - Concepts:
+      - The modal problem: guides/modes.md
+      - Full anisotropy and kernels: guides/full-anisotropy.md
+      - Derivatives into observables: guides/derivatives.md
+      - Quasinormal modes: guides/qnms.md
+      - Tracking and characterisation: guides/tracking.md
+      - Conventions: conventions.md
+  - Showcase: showcase/index.md
+  - Packages:
+      - Planar response: packages/core.md
+      - Modal analysis: packages/mode.md
+      - Engineering design: packages/design.md
+      - Materials: packages/materials.md
+      - Units: packages/units.md
+      - Numerical libraries: packages/numerics.md
+  - Reference:
+      - API overview: api.md
+      - Python API: api-python.md

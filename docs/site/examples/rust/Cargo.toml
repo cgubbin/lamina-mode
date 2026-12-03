@@ -1,0 +1,13 @@
+[package]
+name = "lamina-user-examples"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[dependencies]
+lamina-core = "=0.2.2"
+lamina-design = "=0.1.0"
+lamina-mode = "=0.3.0"
+lamina-units = "=0.1.1"
+ndarray = "0.17.2"
+num-complex = "0.4.6"
+lamina-materials = "=0.2.0"

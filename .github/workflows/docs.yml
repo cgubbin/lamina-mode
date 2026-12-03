@@ -1,0 +1,73 @@
+name: Documentation
+on:
+  pull_request:
+    paths: ['docs/site/**', 'docs/requirements.txt', 'docs/scientific-requirements.txt', 'docs/tools/**', 'mkdocs.yml', '.github/workflows/docs.yml']
+  push:
+    branches: [main]
+    paths: ['docs/site/**', 'docs/requirements.txt', 'docs/scientific-requirements.txt', 'docs/tools/**', 'mkdocs.yml', '.github/workflows/docs.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: |
+            docs/requirements.txt
+            docs/scientific-requirements.txt
+      - run: python -m pip install -r docs/scientific-requirements.txt
+      - run: python docs/site/examples/slab.py --output-dir /tmp/slab
+      - run: python docs/site/examples/sic.py --output-dir /tmp/sic
+      - run: python docs/site/examples/mode_tracking.py --output-dir /tmp/mode-tracking
+      - run: python docs/site/examples/hybrid_continuation.py --output-dir /tmp/hybrid-continuation
+      - run: python docs/site/examples/anisotropy.py --output-dir /tmp/anisotropy
+      - run: python docs/site/examples/film_polaritons.py --output-dir /tmp/film-polaritons
+      - run: python docs/site/examples/cavity_polaritons.py --output-dir /tmp/cavity-polaritons
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check downloadable Rust examples
+        run: |
+          unzip -q docs/site/examples/lamina-rust-examples.zip -d /tmp
+          cd /tmp/lamina-rust-examples
+          cargo run --locked --example first_result
+          cargo run --locked --example multilayer > /tmp/multilayer.csv
+          cargo run --locked --example bragg_design
+          cargo run --locked --example slab_design
+          cargo run --locked --example materials
+          cargo run --locked --example units
+          cargo run --locked --example layer_design_compare -- check
+          mkdir -p /tmp/advanced-results
+          cargo run --release --locked --example stopped_light -- /tmp/advanced-results/stopped-light-results
+          cargo run --release --locked --example rotated_hyperbolic -- /tmp/advanced-results/rotated-hyperbolic-results
+          cargo run --release --locked --example qnm_cavity -- /tmp/advanced-results/qnm-cavity-results
+          cargo run --release --locked --example full_tensor_observables -- /tmp/advanced-results/full-tensor-observables.csv
+          cargo run --release --locked --example observable_curvature -- /tmp/advanced-results/observable-curvature.csv
+          cargo run --release --locked --example pole_normalization -- --suite quick --output /tmp/advanced-results/qnm-advanced-evidence
+          cargo run --release --locked --example bragg_defect_tuning
+      - run: python docs/site/examples/plot_hyperbolic.py /tmp/advanced-results/rotated-hyperbolic-results --output-dir /tmp/advanced-figures
+      - run: python docs/site/examples/check_stopped_light.py /tmp/advanced-results/stopped-light-results/stopped-light.json --output /tmp/fold-independent.json
+      - run: mkdocs build --strict
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node docs/tools/check_math.cjs site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
