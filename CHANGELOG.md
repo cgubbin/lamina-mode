@@ -4,6 +4,14 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
+## 0.3.1 (2026-12-06)
+
+- Python: add `Stack.constitutive_tensors(wavelength_m)` for immutable lab-frame
+  relative epsilon/mu snapshots and structural-isotropy flags. Reuse existing
+  material models and rotations; no derivative or new material schema is implied.
+- Require core 0.2.3, including the accepted directional flux classification fix.
+- No mode normalisation, sheet, coordinate or numerical convention changes.
+
 ## 0.3.0 (2026-12-01)
 
 Shared conventions: none changed. Guided profiles stay at unit power and

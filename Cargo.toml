@@ -1,6 +1,6 @@
 [package]
 name = "lamina-mode"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.94"
 description = "Modes of planar multilayers, with numerical evidence, fields and sensitivities"
@@ -20,7 +20,7 @@ path = "src/lib.rs"
 [dependencies]
 argloc = { version = "0.3.4", path = "../argloc" }
 
-lamina-core = { version = "0.2.2", path = "../lamina-core" }
+lamina-core = { version = "0.2.3", path = "../lamina-core" }
 lamina-units = { version = "0.1.1", path = "../lamina-units" }
 lamina-materials = { version = "0.2.0", path = "../lamina-materials", optional = true }
 nalgebra = "0.33.3"
