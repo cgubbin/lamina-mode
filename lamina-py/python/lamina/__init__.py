@@ -836,6 +836,23 @@ class Stack:
         materials = (self.left, self.right, *(l.material for l in self.layers))
         return max(_index_bound(m, wavelength_m) for m in materials)
 
+    def constitutive_tensors(self, wavelength_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Lab-frame ε, μ and structural-isotropy flags at a fixed wavelength (m).
+
+        Regions are ordered left exterior, finite layers, right exterior. ε and μ
+        are complex128 arrays of shape (regions, 3, 3); flags have shape (regions,).
+        Values are sampled by the existing native material/rotation implementation.
+        The returned arrays are read-only snapshots, with no derivative claim.
+        Geometry and terminations remain properties of this Stack.
+        """
+        data = json.loads(_native.stack_constitutive_tensors(_dumps(self.to_dict()), float(wavelength_m)))
+        def tensors(rows: Any) -> np.ndarray:
+            a = np.asarray(rows, dtype=np.float64)
+            value = np.ascontiguousarray(a[..., 0] + 1j * a[..., 1], dtype=np.complex128)
+            return np.frombuffer(value.tobytes(), dtype=np.complex128).reshape(value.shape)
+        flags = np.asarray(data["isotropic"], dtype=np.bool_)
+        return tensors(data["epsilon"]), tensors(data["mu"]), np.frombuffer(flags.tobytes(), dtype=np.bool_)
+
     def to_dict(self) -> dict[str, Any]:
         d = {
             "left": self.left.to_dict(),

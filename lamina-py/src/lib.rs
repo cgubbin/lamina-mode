@@ -693,6 +693,32 @@ fn rotation_from_euler(alpha: f64, beta: f64, gamma: f64) -> [[f64; 3]; 3] {
     *lamina_mode::core::Rotation::from_euler(alpha, beta, gamma).matrix()
 }
 
+/// Sample existing stack material models in the lab frame at a fixed wavelength.
+/// This returns values, not a derivative or a new material/geometry schema.
+#[pyfunction]
+fn stack_constitutive_tensors(input_json: &str, wavelength_m: f64) -> PyResult<String> {
+    solve::finite_positive("wavelength_m", wavelength_m).map_err(raise)?;
+    let mut stack: rec::Stack =
+        serde_json::from_str(input_json).map_err(|e| SchemaError::new_err(e.to_string()))?;
+    solve::normalise_stack(&mut stack, wavelength_m).map_err(raise)?;
+    let mut epsilon = Vec::new();
+    let mut mu = Vec::new();
+    let mut isotropic = Vec::new();
+    for (index, material) in std::iter::once(&stack.left)
+        .chain(stack.layers.iter().map(|l| &l.material))
+        .chain(std::iter::once(&stack.right))
+        .enumerate()
+    {
+        let tensors = materials::stack_frame(&format!("region {index}"), material, wavelength_m)
+            .map_err(raise)?;
+        epsilon.push(tensors[0].map(|row| row.map(solve::c2)));
+        mu.push(tensors[1].map(|row| row.map(solve::c2)));
+        isotropic.push(matches!(material, rec::Material::Isotropic { .. }));
+    }
+    serde_json::to_string(&serde_json::json!({"epsilon":epsilon,"mu":mu,"isotropic":isotropic}))
+        .map_err(|e| SchemaError::new_err(e.to_string()))
+}
+
 /// The rotation matrix taking the material c axis onto the direction at polar
 /// angle `theta` from z and azimuth `phi` from x (radians), rows first.
 #[pyfunction]
@@ -756,5 +782,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(definitions, m)?)?;
     m.add_function(wrap_pyfunction!(rotation_from_euler, m)?)?;
     m.add_function(wrap_pyfunction!(rotation_from_optic_axis, m)?)?;
+    m.add_function(wrap_pyfunction!(stack_constitutive_tensors, m)?)?;
     Ok(())
 }

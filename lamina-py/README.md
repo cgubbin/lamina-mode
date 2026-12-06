@@ -45,3 +45,15 @@ Lengths are metres. Effective index is dimensionless; the returned thickness der
 `strict=True` requires the guided enumeration to satisfy its coverage checks. It does not certify a complete radiation basis. Guided enumeration is for supported lossless guided problems. Use the [complex modal route](https://cgubbin.github.io/lamina-mode/tutorials/sic/) for the lossy surface-wave example.
 
 Continue to [fields and an independent dispersion check](https://cgubbin.github.io/lamina-mode/tutorials/slab/).
+
+
+### Constitutive value snapshots
+
+`epsilon, mu, isotropic = stack.constitutive_tensors(wavelength_m)` evaluates the
+existing material models and rotations at a physical wavelength in metres.
+Epsilon/mu are relative, lab-frame complex128 arrays with shape `(regions,3,3)`;
+structural-isotropy flags are bool with shape `(regions,)`. Region order is left
+exterior, finite layers, right exterior. The arrays are immutable value snapshots,
+not derivative objects; geometry and terminations remain properties of `Stack`.
+Equal tensor entries do not change a structurally tensor material into a scalar
+region. Tabulated models retain their existing supported-domain restrictions.

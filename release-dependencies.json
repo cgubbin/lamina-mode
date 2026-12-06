@@ -7,8 +7,8 @@
       "version": "0.3.4"
     },
     "lamina-core": {
-      "ref": "31d8f0fae5075d2ee08d789f5e93556fc0976e60",
-      "version": "0.2.2"
+      "ref": "2f12f5fa2a6b52d1a5d4e2067d3c23ec7d5577aa",
+      "version": "0.2.3"
     },
     "lamina-units": {
       "ref": "8caef3a00d36866cfb05d9aad452f5f7bd4fb91d",
@@ -20,6 +20,7 @@
     }
   },
   "scientific_evidence": [
-    "Reviewed source integration, 29 November 2026; numerical test/reference inputs are retained in this source tree."
+    "Reviewed source integration, 29 November 2026; numerical test/reference inputs are retained in this source tree.",
+    "Additive constitutive snapshot bridge; retained mode/Python and Green independent radiation reference gates, 6 December 2026."
   ]
 }
