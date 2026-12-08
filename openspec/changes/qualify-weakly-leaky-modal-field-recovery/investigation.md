@@ -177,4 +177,3 @@ Consequently interior matching residuals must not silently replace the existing
 outgoing qualification. No production correction or policy change was made.
 The design's decision-4 review gate remains in force. An explicitly qualified
 finite-distance recovery API is a proposed next action, not implemented support.
-
