@@ -57,3 +57,14 @@ exterior, finite layers, right exterior. The arrays are immutable value snapshot
 not derivative objects; geometry and terminations remain properties of `Stack`.
 Equal tensor entries do not change a structurally tensor material into a scalar
 region. Tabulated models retain their existing supported-domain restrictions.
+
+## Weakly leaky SOI fields
+
+Use `modal_basis(..., finite_distance_fields=True)` to retain the substrate in
+supported lossless isotropic stacks. Inspect `basis.modes[i].field_qualification`
+or `basis.profile(i, z_m).field_qualification`: finite-distance fields do not
+certify leakage accuracy. Strict recovery remains the default.
+
+Run `python examples/weakly_leaky_soi.py` from this directory for a standalone
+220 nm silicon / 1.49 micrometre BOX / silicon-substrate example. The complete
+mathematical and support contract is in `../docs/finite-distance-fields.md`.

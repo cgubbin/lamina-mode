@@ -4,6 +4,13 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
+## 0.4.0 (2026-12-08)
+
+- Add explicit finite-distance field recovery for weakly leaky positive-index isotropic open stacks. Match two outgoing rays using the existing core backend on the original and reflected stacks; keep the full substrate and retained spectral point.
+- Preserve strict recovery defaults and original boundary/characteristic diagnostics. Expose separate matching evidence and unresolved leakage accuracy in Rust profiles and opt-in Python modal-basis/profile records.
+- Add independent high-precision SOI field fixtures, directed-interface and outgoing checks, and wrong-sheet/off-root controls. Reject unsupported material/sheet regimes and finite-distance pole normalisation explicitly.
+- Rust migration: `FieldRecoverySettings` adds `policy` and `relative_matching_limit`; use `..Default::default()` when constructing settings. Python adds optional `finite_distance_fields=True`. Depend on the additive core 0.2.6 field-container API.
+
 ## 0.3.1 (2026-12-06)
 
 - Python: add `Stack.constitutive_tensors(wavelength_m)` for immutable lab-frame

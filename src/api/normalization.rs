@@ -27,6 +27,8 @@ pub enum NormalizationError {
     InvalidSettings,
     #[error("scalar pole normalisation needs a TE or TM channel")]
     CoupledChannel,
+    #[error("finite-distance recovery is not a pole-normalisation qualification")]
+    FiniteDistanceUnsupported,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("mode normalization failed: {cause}")]
@@ -57,6 +59,9 @@ impl ModePoint {
         recovery: FieldRecoverySettings,
     ) -> Result<NormalizedMode<B>, Box<NormalizationFailure>> {
         let attempt = || {
+            if recovery.policy == FieldRecoveryPolicy::FiniteDistance {
+                return Err(NormalizationError::FiniteDistanceUnsupported);
+            }
             match (self.provenance().direction(), variable) {
                 (SearchCoordinate::InPlane { .. }, PoleVariable::BetaAtFixedK0)
                 | (SearchCoordinate::Spectral { .. }, PoleVariable::K0AtFixedBeta) => {}

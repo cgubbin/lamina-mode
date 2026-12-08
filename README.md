@@ -36,3 +36,13 @@ Add `lamina-mode = "=0.3.0"` to Cargo dependencies. Rust 1.94 or newer is requir
 ## License
 
 MIT OR Apache-2.0; see the repository license files.
+
+### Weakly leaky substrate modes
+
+Keep the full physical substrate when recovering finite-distance fields. For
+supported lossless isotropic open stacks, opt in with
+`FieldRecoverySettings { policy: FieldRecoveryPolicy::FiniteDistance, ..Default::default() }`.
+The result retains separate matching and strict-boundary evidence; it does not
+certify the relative accuracy of a very small leakage rate. See
+[the mathematical contract and Python workflow](docs/finite-distance-fields.md)
+and the executable `lamina-py/examples/weakly_leaky_soi.py`. Strict recovery is unchanged.

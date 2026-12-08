@@ -7,8 +7,8 @@
       "version": "0.3.4"
     },
     "lamina-core": {
-      "ref": "2f12f5fa2a6b52d1a5d4e2067d3c23ec7d5577aa",
-      "version": "0.2.3"
+      "ref": "71598b08706c2ce6b5a446f4cda5e74f742daff7",
+      "version": "0.2.6"
     },
     "lamina-units": {
       "ref": "8caef3a00d36866cfb05d9aad452f5f7bd4fb91d",
@@ -21,6 +21,7 @@
   },
   "scientific_evidence": [
     "Reviewed source integration, 29 November 2026; numerical test/reference inputs are retained in this source tree.",
-    "Additive constitutive snapshot bridge; retained mode/Python and Green independent radiation reference gates, 6 December 2026."
+    "Additive constitutive snapshot bridge; retained mode/Python and Green independent radiation reference gates, 6 December 2026.",
+    "Explicit finite-distance SOI recovery: six TE/TM cases checked against independent 120-digit scalar Maxwell fields; separate sheet/off-root controls and unchanged strict gates. See docs/finite-distance-fields.md and tests/finite_distance_fields.rs."
   ]
 }

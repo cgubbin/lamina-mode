@@ -906,6 +906,9 @@ pub struct ModalBasisInput {
     /// Resolved on validation: 1e-6 k0 when not given.
     pub degeneracy_gap_rad_per_m: Option<f64>,
     pub self_pairing_rtol: f64,
+    /// Explicit finite-distance fields; never certifies leakage accuracy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub finite_distance_fields: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -952,6 +955,8 @@ pub struct BasisMode {
     pub sign_reference: String,
     pub sign_margin: Option<f64>,
     pub sign_ambiguous: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_qualification: Option<FiniteFieldEvidence>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1003,6 +1008,8 @@ pub struct ModalProfile {
     /// for the default +z.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface_side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_qualification: Option<FiniteFieldEvidence>,
 }
 
 /// The fixed statement of what a profile's fields are inside a PML.
@@ -1384,4 +1391,22 @@ pub fn digest<R: Record>(record: &R) -> Result<String, String> {
     let canonical = to_canonical(record)?;
     let hash = Sha256::digest(canonical.as_bytes());
     Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Finite-distance evidence is not a relative accuracy certificate for Im(beta).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FiniteFieldEvidence {
+    pub kind: String,
+    pub matching_interface: usize,
+    pub relative_matching_defect: f64,
+    pub strict_boundary_defect: f64,
+    pub strict_characteristic: C2,
+    pub reflected_boundary_defect: f64,
+    pub reflected_characteristic: C2,
+    pub leakage_accuracy: String,
 }
