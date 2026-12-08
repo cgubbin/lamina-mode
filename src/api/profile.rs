@@ -36,6 +36,7 @@ pub struct ModalProfile {
     pub interpretation: Result<PhysicalDetails, Diagnostic>,
     pub evidence: NumericalEvidence,
     pub relative_boundary_defect: f64,
+    pub qualification: FieldQualification,
 }
 pub(super) fn snapshot(
     recovered: ModeFields,
@@ -94,6 +95,7 @@ pub(super) fn snapshot(
         interpretation: point.describe(Default::default()),
         evidence: recovered.source_evidence,
         relative_boundary_defect: recovered.relative_boundary_defect,
+        qualification: recovered.qualification,
     })
 }
 impl ModePoint {

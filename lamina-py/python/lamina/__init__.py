@@ -3059,6 +3059,7 @@ class ModalBasisInput(_Record):
     window: BetaWindow | ChartWindow
     degeneracy_gap_rad_per_m: float | None = None
     self_pairing_rtol: float = 1e-8
+    finite_distance_fields: bool = False
     _kind = "modal_basis_input"
 
     def resolve(self) -> ModalBasisInput:
@@ -3077,6 +3078,7 @@ class ModalBasisInput(_Record):
             "window": self.window.to_dict(),
             "degeneracy_gap_rad_per_m": None if gap is None else float(gap),
             "self_pairing_rtol": float(self.self_pairing_rtol),
+            **({"finite_distance_fields": True} if self.finite_distance_fields else {}),
         }
 
     @classmethod
@@ -3088,6 +3090,7 @@ class ModalBasisInput(_Record):
             _window(d["window"]),
             d["degeneracy_gap_rad_per_m"],
             d["self_pairing_rtol"],
+            d.get("finite_distance_fields", False),
         )
 
 
@@ -3144,10 +3147,11 @@ class BasisMode:
     sign_reference: Literal["first_interface", "wall_on_first_interface"]
     sign_margin: float | None
     sign_ambiguous: bool
+    field_qualification: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            **self.__dict__,
+            **{k: v for k, v in self.__dict__.items() if k != "field_qualification" or v is not None},
             "beta_rad_per_m": _pair(self.beta_rad_per_m),
             "n_eff": _pair(self.n_eff),
             "sheet": list(self.sheet),
@@ -3493,11 +3497,13 @@ class ModalProfile(_Record):
     stretch: np.ndarray | None = None
     pml_fields: str | None = None
     interface_side: str = "+z"
+    field_qualification: Mapping[str, Any] | None = None
     _kind = "modal_profile"
 
     def to_dict(self) -> dict[str, Any]:
         e, h = self.electric_v_per_m, self.magnetic_a_per_m
         return {
+            **({"field_qualification": dict(self.field_qualification)} if self.field_qualification is not None else {}),
             "schema": "lamina.modal_profile",
             "schema_version": SCHEMA_VERSION,
             "conventions": dict(self.conventions),
@@ -3542,6 +3548,7 @@ class ModalProfile(_Record):
             None if pml is None else _pml_array(pml["stretch"]),
             None if pml is None else pml["fields"],
             d.get("interface_side", "+z"),
+            d.get("field_qualification"),
         )
 
 
@@ -3873,6 +3880,7 @@ def modal_basis(
     *,
     degeneracy_gap_rad_per_m: float | None = None,
     self_pairing_rtol: float = 1e-8,
+    finite_distance_fields: bool = False,
 ) -> ModalBasis:
     """Every mode of `stack` in `window`: a `BetaWindow` for a stack closed by
     walls or PMLs on both sides, a `ChartWindow` for one with an open side.
@@ -3885,9 +3893,14 @@ def modal_basis(
     representable range (naming the side and the log-magnitude), raise
     `InvalidInput`; a self-pairing quadrature over its budget or a singular
     open tail raises `IntegrationFailed` and field recovery `FieldsFailed`.
+    Set `finite_distance_fields=True` for supported weakly leaky isotropic
+    open stacks. This preserves the substrate and returns explicit matching
+    evidence in each mode's `field_qualification`; leakage accuracy remains
+    unestablished. Strict recovery is the default.
     """
     resolved = ModalBasisInput(
-        stack, wavelength_m, family, window, degeneracy_gap_rad_per_m, self_pairing_rtol
+        stack, wavelength_m, family, window, degeneracy_gap_rad_per_m, self_pairing_rtol,
+        finite_distance_fields
     ).resolve()
     native = _native.modal_basis(resolved.to_json())
     basis = ModalBasis.from_dict(json.loads(native.record_json()))

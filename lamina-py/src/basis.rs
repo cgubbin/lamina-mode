@@ -168,6 +168,9 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
     );
     request.degeneracy_gap_cm = input.degeneracy_gap_rad_per_m.map(|g| g * M_PER_CM);
     request.self_pairing_rtol = input.self_pairing_rtol;
+    if input.finite_distance_fields {
+        request.recovery.policy = lamina_mode::FieldRecoveryPolicy::FiniteDistance;
+    }
     let basis = lamina_mode::modal_basis_in_window_with(
         &Scatter2::new(),
         crate::solve::stack(&input.stack, input.wavelength_m)?,
@@ -185,7 +188,38 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
         .modes
         .iter()
         .enumerate()
-        .map(|(index, mode)| {
+        .map(|(index, mode)| -> Result<rec::BasisMode, Failure> {
+            let field_qualification = if input.finite_distance_fields {
+                let recovered = mode
+                    .point
+                    .recover_fields_with(
+                        Scatter2::new(),
+                        &lamina_mode::core::FieldSampling::new()
+                            .layer(0, lamina_mode::core::LayerSampling::point(Length::zero())),
+                        basis.request.recovery,
+                    )
+                    .map_err(|e| Failure::Fields(format!("{e}: {e:?}")))?;
+                match recovered.qualification {
+                    lamina_mode::FieldQualification::FiniteDistance {
+                        matching_interface,
+                        relative_matching_defect,
+                        reflected_boundary_defect,
+                        reflected_characteristic,
+                    } => Some(rec::FiniteFieldEvidence {
+                        kind: "finite_distance".into(),
+                        matching_interface,
+                        relative_matching_defect,
+                        strict_boundary_defect: recovered.relative_boundary_defect,
+                        strict_characteristic: c2(recovered.characteristic),
+                        reflected_boundary_defect,
+                        reflected_characteristic: c2(reflected_characteristic),
+                        leakage_accuracy: "not_established".into(),
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let beta = mode.point.physical_coordinate();
             let (normalisation, ratio) = match mode.normalisation {
                 Normalisation::Unit { ratio } => ("unit", ratio),
@@ -202,7 +236,8 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
                 sheets if sheets.contains(&Some(ExteriorSheet::Improper)) => "leaky",
                 _ => "guided",
             };
-            rec::BasisMode {
+            Ok(rec::BasisMode {
+                field_qualification,
                 index,
                 beta_rad_per_m: c2(beta / M_PER_CM),
                 n_eff: c2(beta / k0_cm),
@@ -224,9 +259,9 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
                 .into(),
                 sign_margin: mode.sign_margin,
                 sign_ambiguous: mode.sign_ambiguous(),
-            }
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     let record = rec::ModalBasis {
         schema: rec::MODAL_BASIS_SCHEMA.to_owned(),
         schema_version: rec::SCHEMA_VERSION,
@@ -348,6 +383,7 @@ pub fn profile(
             .collect::<Vec<_>>()
     };
     Ok(rec::ModalProfile {
+        field_qualification: solved.record.modes[mode_index].field_qualification.clone(),
         schema: rec::MODAL_PROFILE_SCHEMA.to_owned(),
         schema_version: rec::SCHEMA_VERSION,
         conventions: rec::Conventions::current(),

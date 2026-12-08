@@ -22,6 +22,7 @@ mod derivatives;
 mod diagnostic;
 mod field_integrals;
 mod fields;
+mod finite_fields;
 mod forms;
 mod group;
 mod guided;
