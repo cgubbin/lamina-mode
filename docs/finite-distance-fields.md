@@ -62,6 +62,10 @@ residuals remain in the returned evidence, not replaced by eta.
 The initial finite-distance path supports positive-index, lossless, structurally
 isotropic stacks at positive real frequency, open on both sides, with at least
 two finite layers and outgoing exterior sheets away from radiation thresholds.
+For each exterior the real-beta threshold test is
+`abs(epsilon*mu*k0**2 - Re(beta)**2) > 1e-10*(epsilon*mu*k0**2 + Re(beta)**2)`.
+Above the propagating threshold require Re(kappa)>0; in the evanescent sector
+require Im(kappa)>0. The supplied complex roots are retained throughout.
 It explicitly rejects unsupported materials, terminations and sheets. Existing
 strict scalar and tensor capabilities retain their previous support envelopes.
 
