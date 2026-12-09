@@ -120,3 +120,44 @@ def test_invalid_sweeps_raise():
         lamina.track_guided_modes(
             [slab(0.7e-6), slab(0.6e-6)], te(), lamina.Parameter.thickness(0), [0.7e-6]
         )
+
+@pytest.mark.parametrize("with_prediction", [False, True])
+def test_coarse_scalar_step_does_not_swap_identity_or_invent_fundamental_cutoff(with_prediction):
+    wavelength = 3.8e-6
+    def asymmetric(t):
+        return lamina.Stack(3.426**2, [(4.027**2, t)], 1.)
+    values = [3.e-6, 1.2e-6]
+    kwargs = dict(parameter=lamina.Parameter.thickness(0), values=values) if with_prediction else {}
+    result = lamina.track_guided_modes([asymmetric(t) for t in values],
+        lamina.GuidedRequest(wavelength_m=wavelength, family="TE"), **kwargs)
+    assert all(b.is_complete for b in result.bases)
+    assert len(result.bases[0].modes) == 4 and len(result.bases[1].modes) == 2
+    fundamental = next(m for m in result.modes if m.born == 0 and m.indices[0] == 0)
+    assert fundamental.cause == "ambiguous"
+    assert fundamental.indices == (0, None)
+    # No confident branch is allowed to jump scalar node order across this step.
+    assert all(m.indices[0] == m.indices[1] for m in result.modes
+               if m.born == 0 and m.indices[1] is not None)
+    fine = lamina.track_guided_modes([asymmetric(t) for t in np.linspace(*values, 6)],
+        lamina.GuidedRequest(wavelength_m=wavelength, family="TE"))
+    assert next(m for m in fine.modes if m.born == 0 and m.indices[0] == 0).indices == (0,)*6
+
+
+def test_unmatched_surviving_family_order_is_not_a_cutoff():
+    result = lamina.track_guided_modes([slab(.7e-6), slab(.3e-6)], te(),
+        minimum_overlap_w_per_m=10.)
+    fundamental = next(m for m in result.modes if m.born == 0 and m.indices[0] == 0)
+    higher = next(m for m in result.modes if m.born == 0 and m.indices[0] == 1)
+    assert fundamental.cause == "unmatched"
+    assert higher.cause == "cutoff"
+
+
+def test_leaving_a_restricted_search_window_is_not_physical_cutoff():
+    k0 = 2*np.pi/WAVELENGTH
+    request = lamina.GuidedRequest(wavelength_m=WAVELENGTH, family="TE",
+        abs_beta_rad_per_m=(1.8*k0, 2.1*k0))
+    result = lamina.track_guided_modes([slab(.7e-6), slab(.3e-6)], request)
+    assert result.bases[0].is_complete and result.bases[1].is_complete
+    assert len(result.bases[0].modes) == 1 and len(result.bases[1].modes) == 0
+    assert len(lamina.enumerate_guided_modes(slab(.3e-6), te()).modes) == 1
+    assert result.modes[0].cause == "unmatched"

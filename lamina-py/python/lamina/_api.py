@@ -2803,7 +2803,10 @@ def track_guided_modes(
     is given with its `values` (one per stack, SI), each mode's β predicted along
     it breaks overlap ties. Modes appearing later are followed from the step
     where they appear. TE or TM bases only; modes of the coupled channel raise
-    `InvalidInput`.
+    `InvalidInput`. Contradictory scalar-order overlap edges are ambiguous,
+    rather than silently replacing branch identity. Cutoff needs individual
+    absence in a complete full-range scalar basis; restricted windows do not
+    certify physical cutoff. Refine the caller-supplied stacks if ambiguous.
     """
     stacks = list(stacks)
     if not stacks:
@@ -2842,7 +2845,12 @@ def track_guided_modes(
                 ident.lose(k, "unresolved")
             elif i in clustered:
                 ident.lose(k, "ambiguous")
-            elif nxt.labels.count(ident.label) < prev.labels.count(ident.label):
+            elif (prev.is_complete and request.abs_beta_rad_per_m is None
+                  and ident.label in ("TE", "TM")
+                  and prev.labels[:i].count(ident.label) >= nxt.labels.count(ident.label)):
+                # Complete full-range scalar order certifies this individual
+                # branch absent from the eligible guided spectrum. A reduced
+                # family count alone says nothing about a surviving fundamental.
                 ident.lose(k, "cutoff")
             else:
                 ident.lose(k, "unmatched")

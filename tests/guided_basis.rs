@@ -1128,3 +1128,52 @@ fn power_tangent_converges_for_interface_motion_in_a_micron_multilayer() {
         );
     }
 }
+
+#[test]
+fn coarse_complete_scalar_overlap_reports_conflicting_orders_as_ambiguous() {
+    // Same dimensionless slab at centimetre scale, independently of the
+    // optical-scale Python fixture and its recovery-limit conversions.
+    let stack = |d| {
+        Stack::from_analytical_materials(
+            Constant::dielectric(3.426_f64.powi(2)),
+            Constant::vacuum(),
+        )
+        .analytical_layer(
+            Constant::dielectric(4.027_f64.powi(2)),
+            Length::centimetres(d),
+        )
+        .finalise()
+    };
+    let window = GuidedWindow::new(Length::centimetres(3.8), Polarisation::TransverseElectric);
+    let first = enumerate_guided_modes(stack(3.), window).unwrap();
+    let next = enumerate_guided_modes(stack(1.2), window).unwrap();
+    assert!(first.is_complete() && next.is_complete());
+    assert_eq!((first.modes.len(), next.modes.len()), (4, 2));
+    let matching = match_guided_bases(
+        &first,
+        &next,
+        None,
+        GuidedOverlapRegistration {
+            origins_cm: [0.; 2],
+        },
+        0.2,
+        0.01,
+        FieldRecoverySettings::default(),
+    )
+    .unwrap();
+    assert!(matching.matches.iter().all(|m| m.source == m.destination));
+    assert!(matching.ambiguous.iter().any(|c| c.source.contains(&0)));
+    assert!(
+        matching
+            .ambiguous
+            .iter()
+            .all(|c| c.source.len() > 1 || c.destination.len() > 1)
+    );
+    // Diagnostic links never escape as artificial zero-overlap matches.
+    assert!(
+        matching
+            .matches
+            .iter()
+            .all(|m| m.overlap_w_per_m.norm() >= 0.2)
+    );
+}
