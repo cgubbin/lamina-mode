@@ -11,7 +11,7 @@ Install the Python package in a virtual environment. NumPy is used for returned 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install lamina-py==0.3.0
+python -m pip install lamina-py==0.5.0
 ```
 
 The package is installed as `lamina-py` and imported as `lamina`. On a platform with a compatible wheel, installation needs no Rust compiler.
@@ -68,3 +68,7 @@ certify leakage accuracy. Strict recovery remains the default.
 Run `python examples/weakly_leaky_soi.py` from this directory for a standalone
 220 nm silicon / 1.49 micrometre BOX / silicon-substrate example. The complete
 mathematical and support contract is in `../docs/finite-distance-fields.md`.
+
+## Floating-point controls
+
+Python operations preserve the caller's floating-point controls and run Lamina calculations with subnormal arithmetic enabled. This also applies to field callbacks and calls from external Python worker threads. The controls are restored on success and error; the package does not change a process-wide numerical policy. See the [floating-point environment contract](../docs/floating-point-environment.md) for Rust and foreign-call boundaries.

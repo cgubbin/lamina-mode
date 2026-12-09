@@ -909,6 +909,9 @@ pub struct ModalBasisInput {
     /// Explicit finite-distance fields; never certifies leakage accuracy.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finite_distance_fields: bool,
+    /// Optional absolute fresh-field characteristic limit in the backend gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_characteristic_limit: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -957,6 +960,9 @@ pub struct BasisMode {
     pub sign_ambiguous: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_qualification: Option<FiniteFieldEvidence>,
+    /// Actual search backend, retained for the coupled workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_backend: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

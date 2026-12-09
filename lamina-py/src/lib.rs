@@ -81,6 +81,21 @@ fn raise(failure: Failure) -> PyErr {
         Failure::Fields(m) => FieldsFailed::new_err(m),
         Failure::Derivatives(m) => DerivativesFailed::new_err(m),
         Failure::Integration(m) => IntegrationFailed::new_err(m),
+        Failure::BasisPostprocessing { report, input } => Python::attach(|py| {
+            let error = if matches!(
+                report.cause.as_ref(),
+                lamina_mode::ModalBasisError::Quadrature
+                    | lamina_mode::ModalBasisError::TailSingular { .. }
+            ) {
+                IntegrationFailed::new_err(report.to_string())
+            } else {
+                FieldsFailed::new_err(report.to_string())
+            };
+            let partial = Py::new(py, NativePartialModalBasis { report, input })?;
+            error.value(py).setattr("partial_basis", partial)?;
+            Ok::<_, PyErr>(error)
+        })
+        .unwrap_or_else(|error| error),
     }
 }
 
@@ -314,7 +329,10 @@ fn python_sampler<'a, 'py>(
 ) -> impl Fn(f64, &'static str) -> Result<[Complex; 6], pair::SampleError> + 'a {
     move |z_m: f64, side: &'static str| {
         let values: Vec<f64> = field
-            .call1((z_m, side))
+            .py()
+            .import("lamina._native")
+            .and_then(|m| m.getattr("_with_ieee"))
+            .and_then(|boundary| boundary.call1((field, (z_m, side), field.py().None())))
             .and_then(|v| v.extract())
             .map_err(pair::SampleError::Raised)?;
         if values.len() != 12 {
@@ -477,6 +495,55 @@ impl NativeModalBasis {
             .detach(|| tabulated::modal(&self.solved, request))
             .map_err(raise)?;
         json(&record)
+    }
+}
+
+/// Accepted points retained independently of failed coupled postprocessing.
+#[pyclass(frozen, module = "lamina._native")]
+struct NativePartialModalBasis {
+    report: Box<lamina_mode::BasisPostprocessingFailure>,
+    input: Box<rec::ModalBasisInput>,
+}
+#[pymethods]
+impl NativePartialModalBasis {
+    fn metadata_json(&self) -> PyResult<String> {
+        let modes=self.report.accepted.iter().enumerate().map(|(index,p)|{
+            let b=p.physical_coordinate();let k=self.report.request.k0_cm();
+            serde_json::json!({"index":index,"beta_rad_per_m":[b.re/solve::M_PER_CM,b.im/solve::M_PER_CM],
+                "n_eff":[b.re/k,b.im/k],"source_backend":p.backend(),"residual":p.evidence().value.norm(),
+                "exterior_kappa_rad_per_m":p.signature().ok().map(|sig|[sig.left,sig.right].map(|v|v.map(|v|[v.re/solve::M_PER_CM,v.im/solve::M_PER_CM])))})
+        }).collect::<Vec<_>>();
+        serde_json::to_string(&serde_json::json!({"expected":self.report.expected,"found":modes.len(),"modes":modes,
+            "discovery_complete":self.report.discovery_complete(),"normalisation_available":false,
+            "failure":format!("{:?}",self.report.cause),"field_characteristic_limit":self.report.request.recovery.characteristic_limit}))
+            .map_err(|error|SchemaError::new_err(error.to_string()))
+    }
+    #[pyo3(signature=(modes,z_bytes,side="+z",amplitude=(1.0,0.0),characteristic_limit=None))]
+    fn field_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        modes: Vec<usize>,
+        z_bytes: &[u8],
+        side: &str,
+        amplitude: (f64, f64),
+        characteristic_limit: Option<f64>,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let side = solve::Side::parse(side).map_err(raise)?;
+        let z = positions(z_bytes)?;
+        let (e, h) = py
+            .detach(|| {
+                basis::partial_field_arrays(
+                    &self.report,
+                    &self.input,
+                    &modes,
+                    &z,
+                    side,
+                    Complex::new(amplitude.0, amplitude.1),
+                    characteristic_limit,
+                )
+            })
+            .map_err(raise)?;
+        Ok((PyBytes::new(py, &e), PyBytes::new(py, &h)))
     }
 }
 
@@ -747,7 +814,7 @@ fn conventions() -> PyResult<String> {
         .map_err(|e| SchemaError::new_err(e.to_string()))
 }
 
-#[pymodule]
+#[pymodule(name = "_rust_native")]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("SCHEMA_VERSION", rec::SCHEMA_VERSION)?;
@@ -765,6 +832,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("IntegrationFailed", py.get_type::<IntegrationFailed>())?;
     m.add_class::<NativeBasis>()?;
     m.add_class::<NativeModalBasis>()?;
+    m.add_class::<NativePartialModalBasis>()?;
     m.add_function(wrap_pyfunction!(modal_basis, m)?)?;
     m.add_function(wrap_pyfunction!(match_guided, m)?)?;
     m.add_function(wrap_pyfunction!(basis_pairing, m)?)?;
@@ -784,4 +852,25 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rotation_from_optic_axis, m)?)?;
     m.add_function(wrap_pyfunction!(stack_constitutive_tensors, m)?)?;
     Ok(())
+}
+
+// No ordinary Rust executes under a foreign floating-point environment.
+// This ABI-preserving assembly trampoline enters the native RAII boundary.
+unsafe extern "C" {
+    fn lamina_fp_init() -> *mut pyo3::ffi::PyObject;
+}
+/// CPython extension-module entry trampoline.
+///
+/// # Safety
+/// Called through CPython's module-initialisation C ABI with an initialised
+/// interpreter and the required interpreter lock held. The native boundary
+/// establishes IEEE controls before entering ordinary Rust; callers must not
+/// execute ordinary Rust with a nondefault environment to reach this function.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyInit__native() -> *mut pyo3::ffi::PyObject {
+    #[cfg(target_arch = "x86_64")]
+    core::arch::naked_asm!("jmp {entry}", entry = sym lamina_fp_init);
+    #[cfg(target_arch = "aarch64")]
+    core::arch::naked_asm!("b {entry}", entry = sym lamina_fp_init);
 }

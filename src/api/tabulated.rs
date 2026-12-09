@@ -389,7 +389,7 @@ pub fn project_guided_tabulated(
     if !basis.is_complete() || basis.modes.is_empty() {
         return Err(Invalid("the basis must be complete and nonempty".into()));
     }
-    if !origin_cm.is_finite() || !(0. < rank_rtol && rank_rtol < 1.) {
+    if !(origin_cm.is_finite() && 0. < rank_rtol && rank_rtol < 1.) {
         return Err(Invalid(
             "origin must be finite and 0 < rank_rtol < 1".into(),
         ));
@@ -485,7 +485,7 @@ pub fn basis_projection_tabulated<B: lamina_core::ModalFieldBackend<Region> + Cl
     if modes.is_empty() {
         return Err(Invalid("the basis has no normalised mode".into()));
     }
-    if !origin_cm.is_finite() || !(0. < rank_rtol && rank_rtol < 1.) {
+    if !(origin_cm.is_finite() && 0. < rank_rtol && rank_rtol < 1.) {
         return Err(Invalid(
             "origin must be finite and 0 < rank_rtol < 1".into(),
         ));
