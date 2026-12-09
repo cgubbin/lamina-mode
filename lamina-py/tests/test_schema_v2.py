@@ -130,11 +130,11 @@ def test_sensitivity_and_group_index_carry_the_basis_assumption(te_basis):
         assert type(record).from_json(record.to_json()) == record
 
 
-def test_a_modal_basis_needs_te_or_tm():
+def test_closed_modal_basis_still_requires_a_separable_family():
     stack = lamina.Stack(2.25, [(4.0, 0.7e-6)], 2.25, lamina.Wall("pec", -0.45e-6), lamina.Wall("pec", 1.15e-6))
     k0 = 2 * np.pi / WAVELENGTH
     window = lamina.BetaWindow.forward(2.1 * k0, 3.0 * k0, 0.05 * k0)
-    with pytest.raises(lamina.InvalidInput, match="TE or TM"):
+    with pytest.raises(lamina.InvalidInput, match="coupled walls/PMLs are not qualified"):
         lamina.modal_basis(stack, WAVELENGTH, "all", window)
     basis = lamina.modal_basis(stack, WAVELENGTH, "TE", window)
     assert json.loads(basis.input.to_json())["family"] == "TE"

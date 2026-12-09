@@ -82,6 +82,10 @@ pub enum Failure {
     Derivatives(String),
     /// A pairing integral exceeded its accuracy or sampling budget.
     Integration(String),
+    BasisPostprocessing {
+        report: Box<lamina_mode::BasisPostprocessingFailure>,
+        input: Box<rec::ModalBasisInput>,
+    },
 }
 
 pub(crate) fn c2(z: Complex) -> C2 {
@@ -639,6 +643,19 @@ fn enumeration_failure(e: lamina_mode::EnumerationError) -> Failure {
             } else {
                 "right"
             }
+        )),
+        E::Material { .. } => Failure::Enumeration(format!(
+            "{e}; counted guided enumeration requires lossless positive constitutive values. \
+             For supported lossy stacks use modal_basis with an explicit complex ChartWindow; \
+             request family='all' for coupled tensors"
+        )),
+        E::Tensor {
+            cause: lamina_mode::TensorCause::NotHermitian,
+            ..
+        } => Failure::Invalid(format!(
+            "{e}; counted guided enumeration requires Hermitian materials. \
+             For supported lossy coupled stacks use modal_basis with family='all' \
+             and an explicit complex ChartWindow"
         )),
         E::Termination { .. } => Failure::Unsupported(e.to_string()),
         E::FamilyNotInvariant { .. } | E::Tensor { .. } | E::InvalidRequest => {

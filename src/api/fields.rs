@@ -13,7 +13,8 @@ pub enum FieldRecoveryPolicy {
 /// Neither variant certifies the relative accuracy of a tiny Im(beta).
 #[derive(Clone, Debug)]
 pub enum FieldQualification {
-    /// The original local boundary and fresh characteristic gates passed.
+    /// The selected recovery path’s boundary and fresh characteristic gates passed.
+    /// The recovery method documents its boundary metric.
     StrictBoundary,
     /// Conditioned finite-distance fields; leakage accuracy is not established.
     FiniteDistance {
@@ -171,6 +172,145 @@ impl ModePoint {
                 relative_boundary_defect: result.relative_boundary_defect,
                 seed_residual: result.seed_residual,
                 seed_scale: result.seed_scale,
+            })
+        };
+        attempt().map_err(|cause| {
+            Box::new(FieldRecoveryFailure {
+                point: self.clone(),
+                cause,
+            })
+        })
+    }
+}
+
+impl ModePoint {
+    /// Arbitrary-gauge full-vector fields of a coupled point at complex beta.
+    /// Uses retained branches and existing coupled field machinery. The boundary
+    /// diagnostic is the largest tangential interface jump over the largest
+    /// interface field component; no power or pole normalisation is implied.
+    pub fn recover_coupled_fields_with<B: lamina_core::ModalDerivativeBackend>(
+        &self,
+        backend: B,
+        sampling: &FieldSampling<f64>,
+        settings: FieldRecoverySettings,
+    ) -> Result<ModeFields, Box<FieldRecoveryFailure>> {
+        let attempt = || {
+            use lamina_core::{Channel, ExteriorSampling, LayerSampling};
+            if self.provenance().channel() != Channel::Coupled {
+                return Err(FieldRecoveryError::CoupledChannel);
+            }
+            if settings.policy != FieldRecoveryPolicy::Strict {
+                return Err(FieldRecoveryError::FiniteDistanceUnsupported);
+            }
+            if ![
+                settings.amplitude.re,
+                settings.amplitude.im,
+                settings.relative_boundary_limit,
+                settings.characteristic_limit,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+                || settings.amplitude.norm() == 0.
+                || settings.relative_boundary_limit < 0.
+                || settings.characteristic_limit < 0.
+            {
+                return Err(FieldRecoveryError::InvalidSettings);
+            }
+            self.signature()
+                .map_err(|e| FieldRecoveryError::Branch(e.clone()))?;
+            let still = super::forms::Still::new(self)
+                .map_err(|_| FieldRecoveryError::Core(UnscaledFieldError::InvalidInput))?;
+            let fail = |e| FieldRecoveryError::Core(UnscaledFieldError::Backend(e));
+            let characteristic = backend
+                .directional_characteristic(still.direction())
+                .map_err(fail)?
+                .value()[()];
+            if !characteristic.re.is_finite() || !characteristic.im.is_finite() {
+                return Err(FieldRecoveryError::Core(
+                    UnscaledFieldError::NonFiniteOutput,
+                ));
+            }
+            if characteristic.norm() > settings.characteristic_limit {
+                return Err(FieldRecoveryError::Characteristic {
+                    residual: characteristic.norm(),
+                    limit: settings.characteristic_limit,
+                });
+            }
+            let provenance = self.provenance();
+            let stack = provenance.stack();
+            if !stack.left_termination().is_open() || !stack.right_termination().is_open() {
+                return Err(FieldRecoveryError::FiniteDistanceUnsupported);
+            }
+            let mut interfaces = FieldSampling::new()
+                .left_exterior(ExteriorSampling::point(lamina_units::Length::zero()));
+            for i in 0..stack.len() {
+                interfaces =
+                    interfaces.layer(i, LayerSampling::uniform_with_boundaries(2, true, true));
+            }
+            interfaces =
+                interfaces.right_exterior(ExteriorSampling::point(lamina_units::Length::zero()));
+            let boundary = backend
+                .directional_fields(still.direction(), &interfaces, settings.amplitude)
+                .map_err(fail)?
+                .fields;
+            let traces = super::integration::samples(&boundary);
+            if traces.len() != 2 * stack.len() + 2
+                || traces
+                    .iter()
+                    .flatten()
+                    .any(|v| !v.re.is_finite() || !v.im.is_finite())
+            {
+                return Err(FieldRecoveryError::Core(
+                    UnscaledFieldError::NonFiniteOutput,
+                ));
+            }
+            let mut seed_residual = Complex::ZERO;
+            let mut seed_scale = 0_f64;
+            for pair in traces.chunks_exact(2) {
+                for c in [0, 1, 3, 4] {
+                    let jump = pair[0][c] - pair[1][c];
+                    if jump.norm() > seed_residual.norm() {
+                        seed_residual = jump;
+                    }
+                    seed_scale = seed_scale.max(pair[0][c].norm()).max(pair[1][c].norm());
+                }
+            }
+            if !seed_scale.is_finite() || seed_scale == 0. {
+                return Err(FieldRecoveryError::Core(UnscaledFieldError::DegenerateSeed));
+            }
+            let relative_boundary_defect = seed_residual.norm() / seed_scale;
+            if relative_boundary_defect > settings.relative_boundary_limit {
+                return Err(FieldRecoveryError::BoundaryDefect {
+                    defect: relative_boundary_defect,
+                    limit: settings.relative_boundary_limit,
+                });
+            }
+            let fields = backend
+                .directional_fields(still.direction(), sampling, settings.amplitude)
+                .map_err(fail)?
+                .fields;
+            if super::integration::samples(&fields)
+                .iter()
+                .flatten()
+                .any(|v| !v.re.is_finite() || !v.im.is_finite())
+            {
+                return Err(FieldRecoveryError::Core(
+                    UnscaledFieldError::NonFiniteOutput,
+                ));
+            }
+            Ok(ModeFields {
+                point: self.clone(),
+                fields,
+                source_backend: self.backend(),
+                recovery_backend: std::any::type_name::<B>(),
+                gauge: "core coupled homogeneous seed; tangential interface-trace diagnostic",
+                settings,
+                source_evidence: self.evidence(),
+                qualification: FieldQualification::StrictBoundary,
+                characteristic,
+                relative_boundary_defect,
+                seed_residual,
+                seed_scale,
             })
         };
         attempt().map_err(|cause| {

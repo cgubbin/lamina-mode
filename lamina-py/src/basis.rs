@@ -3,7 +3,7 @@ use crate::records::{self as rec, Rect2};
 use crate::solve::{
     Failure, M_PER_CM, Side, Z0_OHM, assumption, c2, finite_positive, normalise_stack,
 };
-use lamina_mode::core::Scatter2;
+use lamina_mode::core::{Scatter2, Scatter4};
 use lamina_mode::units::Length;
 use lamina_mode::{
     Absent, BasisFieldError, BasisLimit, BasisScope, ExteriorSheet, GuidedOverlapRegistration,
@@ -28,11 +28,6 @@ pub fn normalise(mut input: rec::ModalBasisInput) -> Result<rec::ModalBasisInput
     rec::check_identity(&input).map_err(Failure::Invalid)?;
     normalise_stack(&mut input.stack, input.wavelength_m)?;
     finite_positive("wavelength_m", input.wavelength_m)?;
-    if input.family == rec::Family::All {
-        return Err(Failure::Invalid(
-            "a modal basis spans one polarisation: family must be TE or TM".into(),
-        ));
-    }
     let (bounds, unit) = match &mut input.window {
         rec::Window::Wavenumber {
             re_rad_per_m,
@@ -63,6 +58,14 @@ pub fn normalise(mut input: rec::ModalBasisInput) -> Result<rec::ModalBasisInput
         return Err(Failure::Invalid(format!(
             "self_pairing_rtol must lie in (0, 1), got {rtol}"
         )));
+    }
+    if input
+        .field_characteristic_limit
+        .is_some_and(|v| !v.is_finite() || v < 0.)
+    {
+        return Err(Failure::Invalid(
+            "field_characteristic_limit must be finite and non-negative".into(),
+        ));
     }
     Ok(input)
 }
@@ -141,6 +144,14 @@ fn basis_failure(e: ModalBasisError) -> Failure {
             Failure::Invalid("a stack with an open side needs a ChartWindow".into())
         }
         ModalBasisError::Window(e) => window_failure(e),
+        ModalBasisError::Problem(lamina_mode::ConstructionError::Constitutive(
+            lamina_mode::core::ConstitutiveError::Unsupported {
+                class: lamina_mode::core::ConstitutiveClass::Full,
+                ..
+            },
+        )) => Failure::Invalid(format!(
+            "{e}; request family='all' for a supported full-tensor coupled modal basis"
+        )),
         _ => Failure::Invalid(e.to_string()),
     }
 }
@@ -168,15 +179,25 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
     );
     request.degeneracy_gap_cm = input.degeneracy_gap_rad_per_m.map(|g| g * M_PER_CM);
     request.self_pairing_rtol = input.self_pairing_rtol;
+    if let Some(limit) = input.field_characteristic_limit {
+        request.recovery.characteristic_limit = limit;
+    }
     if input.finite_distance_fields {
         request.recovery.policy = lamina_mode::FieldRecoveryPolicy::FiniteDistance;
     }
-    let basis = lamina_mode::modal_basis_in_window_with(
-        &Scatter2::new(),
-        crate::solve::stack(&input.stack, input.wavelength_m)?,
-        request,
-    )
-    .map_err(basis_failure)?;
+    let stack = crate::solve::stack(&input.stack, input.wavelength_m)?;
+    let basis = if input.family == rec::Family::All {
+        lamina_mode::coupled_modal_basis_in_window_with(&Scatter4::new(), stack, request)
+    } else {
+        lamina_mode::modal_basis_in_window_with(&Scatter2::new(), stack, request)
+    }
+    .map_err(|error| match error {
+        ModalBasisError::Postprocessing(report) => Failure::BasisPostprocessing {
+            report,
+            input: Box::new(input.clone()),
+        },
+        other => basis_failure(other),
+    })?;
     let open_sides = [
         &input.stack.left_termination,
         &input.stack.right_termination,
@@ -237,6 +258,8 @@ pub fn solve(input: rec::ModalBasisInput) -> Result<SolvedBasis, Failure> {
                 _ => "guided",
             };
             Ok(rec::BasisMode {
+                source_backend: (input.family == rec::Family::All)
+                    .then(|| mode.point.backend().to_owned()),
                 field_qualification,
                 index,
                 beta_rad_per_m: c2(beta / M_PER_CM),
@@ -317,14 +340,17 @@ pub fn profile(
     })?;
     let spec = &solved.record.input.stack;
     let sampling = crate::solve::sampling_sided(spec, z_m, side)?;
-    let fields = mode
-        .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
-        .map_err(|e| match e {
-            BasisFieldError::IllConditioned => {
-                Failure::Invalid(format!("mode {mode_index} is ill-conditioned: {e}"))
-            }
-            BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
-        })?;
+    let fields = if solved.record.input.family == rec::Family::All {
+        mode.coupled_fields_with(Scatter4::new(), &sampling, solved.basis.request.recovery)
+    } else {
+        mode.fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
+    }
+    .map_err(|e| match e {
+        BasisFieldError::IllConditioned => {
+            Failure::Invalid(format!("mode {mode_index} is ill-conditioned: {e}"))
+        }
+        BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
+    })?;
     if fields.len() != z_m.len() {
         return Err(Failure::Fields(
             "sample count changed during recovery".into(),
@@ -421,14 +447,17 @@ pub fn field_arrays(
                 solved.basis.modes.len()
             ))
         })?;
-        let fields = mode
-            .fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
-            .map_err(|e| match e {
-                BasisFieldError::IllConditioned => {
-                    Failure::Invalid(format!("mode {index} is ill-conditioned: {e}"))
-                }
-                BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
-            })?;
+        let fields = if solved.record.input.family == rec::Family::All {
+            mode.coupled_fields_with(Scatter4::new(), &sampling, solved.basis.request.recovery)
+        } else {
+            mode.fields_with(Scatter2::new(), &sampling, solved.basis.request.recovery)
+        }
+        .map_err(|e| match e {
+            BasisFieldError::IllConditioned => {
+                Failure::Invalid(format!("mode {index} is ill-conditioned: {e}"))
+            }
+            BasisFieldError::Recovery(_) => Failure::Fields(format!("{e}: {e:?}")),
+        })?;
         if fields.len() != z_m.len() {
             return Err(Failure::Fields(
                 "sample count changed during recovery".into(),
@@ -828,4 +857,47 @@ pub fn basis_projection_record(
         scope: scope(p.scope),
         reconstruction: c.reconstruction,
     }
+}
+
+/// Arbitrary-gauge fields from an owned partial discovery; never normalised.
+pub fn partial_field_arrays(
+    report: &lamina_mode::BasisPostprocessingFailure,
+    input: &rec::ModalBasisInput,
+    modes: &[usize],
+    z_m: &[f64],
+    side: Side,
+    amplitude: lamina_mode::Complex,
+    characteristic_limit: Option<f64>,
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let sampling = crate::solve::sampling_sided(&input.stack, z_m, side)?;
+    let mut settings = report.request.recovery;
+    settings.amplitude = amplitude;
+    if let Some(limit) = characteristic_limit {
+        settings.characteristic_limit = limit;
+    }
+    let (mut e, mut h) = (Vec::new(), Vec::new());
+    for &index in modes {
+        let point = report
+            .accepted
+            .get(index)
+            .ok_or_else(|| Failure::Invalid(format!("mode_index {index} is out of range")))?;
+        let recovered = point
+            .recover_coupled_fields_with(Scatter4::new(), &sampling, settings)
+            .map_err(|e| Failure::Fields(format!("{e}: {e:?}")))?;
+        let f = recovered.fields.quantity();
+        let (ee, hh) = (f.electric(), f.magnetic());
+        for i in 0..z_m.len() {
+            for array in [ee.x(), ee.y(), ee.z()] {
+                let v = array[i];
+                e.extend_from_slice(&v.re.to_le_bytes());
+                e.extend_from_slice(&v.im.to_le_bytes());
+            }
+            for array in [hh.x(), hh.y(), hh.z()] {
+                let v = array[i] / Z0_OHM;
+                h.extend_from_slice(&v.re.to_le_bytes());
+                h.extend_from_slice(&v.im.to_le_bytes());
+            }
+        }
+    }
+    Ok((e, h))
 }

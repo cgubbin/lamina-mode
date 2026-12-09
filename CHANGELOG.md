@@ -4,6 +4,15 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
+## 0.5.0 (release candidate)
+
+- Add coupled complex-window modal bases for supported passive reciprocal tensors, full-vector fields and retained accepted roots when postprocessing fails. Keep real guided enumeration lossless and provide explicit complex-window guidance.
+- Use unsplit Transfer4 matching for coupled spectral counts, independently of Scatter4 field recovery. Preserve explicit failures for unsupported boundaries, materials and unresolved conditioning; scalar search conventions are unchanged.
+- Qualify independent complex roots, full-vector fields, interface conditions, bilinear scaling including exterior tails, near-degenerate groups and count failures. Physical coupled pole normalisation remains unavailable.
+- Python: establish native IEEE scopes for import, numerical functions, methods, constructors and user field callbacks; restore caller controls on success and errors. Ordinary Rust retains its IEEE precondition. No process-global worker policy or new simulation abstraction.
+- Rust migration: `ModalBasisError` gains typed coupled-support and owned postprocessing variants; update exhaustive matches. Existing scalar method bounds remain unchanged. The minor version reflects this source compatibility change; Python uses the same version under the existing release policy.
+- Require core0.2.7, including the accepted coupled Schur-stagnation field-recovery fix. Source and packaged compatibility are qualified separately before publication.
+
 ## 0.4.0 (2026-12-08)
 
 - Add explicit finite-distance field recovery for weakly leaky positive-index isotropic open stacks. Match two outgoing rays using the existing core backend on the original and reflected stacks; keep the full substrate and retained spectral point.

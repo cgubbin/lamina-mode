@@ -2,14 +2,14 @@
 
 Planar modes, fields and sensitivities for computational photonics.
 
-[User guide](https://cgubbin.github.io/lamina-mode/packages/mode/) · [Examples](https://cgubbin.github.io/lamina-mode/showcase/) · [Rust API](https://docs.rs/lamina-mode/0.3.0/lamina_mode/)
+[User guide](https://cgubbin.github.io/lamina-mode/packages/mode/) · [Examples](https://cgubbin.github.io/lamina-mode/showcase/) · [Rust API](https://docs.rs/lamina-mode/0.5.0/lamina_mode/)
 
 Find guided and complex modes, reconstruct modal fields, evaluate sensitivities and work with modal bases and continuation. Spectral searches retain numerical evidence and explicit failure semantics.
 
 ## Python
 
 ```sh
-python -m pip install lamina-py==0.3.0
+python -m pip install lamina-py==0.5.0
 ```
 
 ```python
@@ -31,7 +31,7 @@ The effective index is approximately 1.55875019; the thickness sensitivity is 0.
 
 ## Rust
 
-Add `lamina-mode = "=0.3.0"` to Cargo dependencies. Rust 1.94 or newer is required. See the Rust API for detailed problem, chart, basis and field interfaces.
+Add `lamina-mode = "=0.5.0"` to Cargo dependencies. Rust 1.94 or newer is required. See the Rust API for detailed problem, chart, basis and field interfaces.
 
 ## License
 

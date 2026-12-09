@@ -32,6 +32,7 @@
 //! canonical unit seed, signed by a reference at the first interface, ordered
 //! by decreasing Re β², then Im β², then Re β, and near-degenerate modes are
 //! replaced by the unconjugated Löwdin basis of their span.
+use super::hybrid::Characteristic;
 use super::integration::{
     Kappas, Layout, Sample, TailFailure, converge, equivalent, field_scale, integral, samples,
     split_pmls, tail_scale, tails, unconjugated,
@@ -40,9 +41,13 @@ use super::open::{BRANCH_POINT_CLEARANCE, OpenChart, check_period};
 use super::*;
 use crate::conformal::in_plane::ComplexInPlaneMap;
 use crate::problem as p;
+use crate::problem::J;
 use crate::search::ModalSearchResult;
 use argloc::ArgumentConfig;
-use lamina_core::{FieldSampling, ModalFieldBackend, Polarisation, Scatter2, StackSide};
+use lamina_core::{
+    Backend, Channel, ComplexPlane, FieldSampling, ModalFieldBackend, Polarisation, Scatter2,
+    StackSide,
+};
 use lamina_units::Length;
 use nalgebra::DMatrix;
 use std::cmp::Ordering;
@@ -317,6 +322,25 @@ impl BasisMode {
         Ok(combine(&seeds, &weights))
     }
 
+    /// Normalised coupled fields; the scalar `fields_with` contract is unchanged.
+    pub fn coupled_fields_with<B: lamina_core::ModalDerivativeBackend>(
+        &self,
+        backend: B,
+        sampling: &FieldSampling<f64>,
+        settings: FieldRecoverySettings,
+    ) -> Result<Vec<Sample>, BasisFieldError> {
+        if self.terms.is_empty() {
+            return Err(BasisFieldError::IllConditioned);
+        }
+        let seeds = self
+            .terms
+            .iter()
+            .map(|(point, _)| coupled_seed_samples(point, backend.clone(), sampling, settings))
+            .collect::<Result<Vec<_>, _>>()?;
+        let weights = self.terms.iter().map(|(_, c)| *c).collect::<Vec<_>>();
+        Ok(combine(&seeds, &weights))
+    }
+
     pub(super) fn is_normalised(&self) -> bool {
         !self.terms.is_empty()
     }
@@ -412,9 +436,89 @@ pub enum ModalBasisError {
     },
     #[error("self-pairing quadrature exceeded its accuracy or sampling budget")]
     Quadrature,
-    /// Modal bases span one polarisation of a separable stack.
-    #[error("modal bases need a TE or TM family")]
+    #[error("invalid modal family")]
     Family,
+    #[error("coupled modal basis unsupported: {reason}")]
+    CoupledSupport { reason: &'static str },
+    #[error("coupled basis postprocessing unavailable: {0}")]
+    Postprocessing(#[source] Box<BasisPostprocessingFailure>),
+}
+
+/// Discovery survives independently of failed coupled field/normalisation work.
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}")]
+pub struct BasisPostprocessingFailure {
+    pub request: ModalBasisRequest,
+    pub expected: Option<usize>,
+    pub accepted: Vec<ModePoint>,
+    pub unresolved: Vec<BasisGap>,
+    pub window: Rect<f64>,
+    pub window_beta_image: Rect<f64>,
+    #[source]
+    pub cause: Box<ModalBasisError>,
+}
+impl BasisPostprocessingFailure {
+    /// Count/root discovery only; does not claim field-space completeness or normalisation.
+    pub fn discovery_complete(&self) -> bool {
+        self.expected == Some(self.accepted.len()) && self.unresolved.is_empty()
+    }
+}
+
+fn check_coupled_basis_support(stack: &ModeStack, k0: f64) -> Result<(), ModalBasisError> {
+    use ModalBasisError::CoupledSupport;
+    if p::open_sides(stack) != [true, true] {
+        return Err(CoupledSupport {
+            reason: "requires two open lossless isotropic exteriors; coupled walls/PMLs are not qualified",
+        });
+    }
+    for (region, material) in p::material::regions(stack) {
+        let [values, _] = p::material::full_tensors(region, material, Complex::new(k0, 0.0))
+            .map_err(|e| ModalBasisError::Problem(ConstructionError::Constitutive(e)))?;
+        for tensor in values {
+            let scale = tensor
+                .iter()
+                .flatten()
+                .map(|v| v.norm())
+                .fold(0.0_f64, f64::max);
+            let tolerance = 1e-12 * scale;
+            if tensor
+                .iter()
+                .flatten()
+                .any(|v| !v.re.is_finite() || !v.im.is_finite())
+                || !scale.is_finite()
+                || scale == 0.0
+                || tensor[2][2].norm() <= 64.0 * f64::EPSILON * scale
+            {
+                return Err(CoupledSupport {
+                    reason: "singular or nonfinite constitutive tensor",
+                });
+            }
+            if (0..3).any(|i| (0..3).any(|j| (tensor[i][j] - tensor[j][i]).norm() > tolerance)) {
+                return Err(CoupledSupport {
+                    reason: "nonreciprocal tensors are not qualified",
+                });
+            }
+            let real = nalgebra::Matrix3::from_fn(|i, j| tensor[i][j].re).symmetric_eigen();
+            let loss = nalgebra::Matrix3::from_fn(|i, j| tensor[i][j].im).symmetric_eigen();
+            if real.eigenvalues.iter().any(|v| *v <= 0.0)
+                || loss.eigenvalues.iter().any(|v| *v < -tolerance)
+            {
+                return Err(CoupledSupport {
+                    reason: "requires passive positive-real-part dielectric tensors",
+                });
+            }
+            if matches!(
+                region,
+                lamina_core::StackRegion::LeftExterior | lamina_core::StackRegion::RightExterior
+            ) && (material.scalar().is_none() || tensor.iter().flatten().any(|v| v.im != 0.0))
+            {
+                return Err(CoupledSupport {
+                    reason: "requires lossless isotropic exteriors",
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every mode in a window, with counts and evidence: a β window for a stack
@@ -467,6 +571,120 @@ pub(super) fn solve<B: ModalFieldBackend<Region> + Clone>(
         }
     };
     let problem = p::InPlaneProblem::in_plane(stack.clone(), k0, polarisation, Scatter2::new())?;
+    finish_basis_search(
+        &|point, sampling, settings| seed_samples(point, backend.clone(), sampling, settings),
+        stack,
+        request,
+        reverse,
+        window,
+        gap,
+        open,
+        problem,
+    )
+}
+
+/// Coupled complex-window basis using the existing full-vector backend capability.
+/// Discovery uses the unsplit Transfer4 matching characteristic; `backend` is
+/// used for field recovery. Transfer evaluation must remain numerically resolved:
+/// thick or strongly evanescent search windows can fail or remain incomplete.
+/// The result uses the documented bilinear basis scale, not pole normalisation.
+pub fn coupled_modal_basis_in_window_with<B: lamina_core::ModalDerivativeBackend>(
+    backend: &B,
+    stack: impl Into<ModeStack>,
+    request: ModalBasisRequest,
+) -> Result<ModalBasis, ModalBasisError> {
+    use ModalBasisError::*;
+    let stack = stack.into();
+    let k0 = request.k0_cm();
+    let window = request.window.rectangle().ok_or(InvalidRequest)?;
+    let gap = request.degeneracy_gap_cm.unwrap_or(1e-6 * k0);
+    if request.family != ModeFamily::All
+        || !k0.is_finite()
+        || k0 <= 0.
+        || !gap.is_finite()
+        || gap < 0.
+        || !(request.self_pairing_rtol > 0. && request.self_pairing_rtol < 1.)
+    {
+        return Err(InvalidRequest);
+    }
+    request
+        .refinement
+        .resolve(k0)
+        .validate()
+        .map_err(|_| InvalidRequest)?;
+    check_coupled_basis_support(&stack, k0)?;
+    if !matches!(request.window, ModalWindow::Chart { .. }) {
+        return Err(OpenSide);
+    }
+    check_period(window)?;
+    let open = OpenChart::new(&stack, k0)?.ok_or(WindowError::ClosedStack)?;
+    if open.holds_branch_point(window) {
+        return Err(WindowError::CoordinateBranchPoint.into());
+    }
+    let recover =
+        |point: &ModePoint, sampling: &FieldSampling<f64>, settings: FieldRecoverySettings| {
+            coupled_seed_samples(point, backend.clone(), sampling, settings)
+        };
+    // Count unsplit finite-layer Maxwell matching. Directional scattering
+    // subspaces can meet inside the window although physical matching is regular.
+    // Recovery remains independent. Transfer failures remain unresolved evidence;
+    // never substitute a directional-gauge count for an unusable transfer count.
+    let problem = p::InPlaneProblem::in_plane(
+        stack.clone(),
+        k0,
+        Channel::Coupled,
+        lamina_core::Transfer4::new(),
+    )?;
+    finish_basis_search(
+        &recover,
+        stack,
+        request,
+        false,
+        window,
+        gap,
+        Some(open),
+        problem,
+    )
+}
+fn coupled_seed_samples<B: lamina_core::ModalDerivativeBackend>(
+    point: &ModePoint,
+    backend: B,
+    sampling: &FieldSampling<f64>,
+    settings: FieldRecoverySettings,
+) -> Result<Vec<Sample>, Box<FieldRecoveryFailure>> {
+    let settings = FieldRecoverySettings {
+        amplitude: Complex::ONE,
+        ..settings
+    };
+    Ok(samples(
+        &point
+            .recover_coupled_fields_with(backend, sampling, settings)?
+            .fields,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_basis_search<F, S, E>(
+    recover: &F,
+    stack: ModeStack,
+    request: ModalBasisRequest,
+    reverse: bool,
+    window: Rect<f64>,
+    gap: f64,
+    open: Option<OpenChart>,
+    problem: Problem<S>,
+) -> Result<ModalBasis, ModalBasisError>
+where
+    F: Fn(
+        &ModePoint,
+        &FieldSampling<f64>,
+        FieldRecoverySettings,
+    ) -> Result<Vec<Sample>, Box<FieldRecoveryFailure>>,
+    S: Backend<J, ComplexPlane, Entries = E> + Clone,
+    E: Characteristic,
+{
+    use ModalBasisError::*;
+    let k0 = request.k0_cm();
     let bounds = ConformalRegion::new(window.x_min, window.x_max, window.y_min, window.y_max)
         .map_err(|_| InvalidRequest)?;
     let top = match open {
@@ -496,8 +714,11 @@ pub(super) fn solve<B: ModalFieldBackend<Region> + Clone>(
     };
     // The near-zero threshold relative to the least scale of the
     // characteristic, which the PML normalisation sets.
-    let pml_sides = p::direct::pml_sides(&stack, polarisation, k0)
-        .map_err(|e| Problem(ConstructionError::Constitutive(e)))?;
+    let pml_sides = match request.family.polarisation() {
+        Some(polarisation) => p::direct::pml_sides(&stack, polarisation, k0)
+            .map_err(|e| Problem(ConstructionError::Constitutive(e)))?,
+        None => Vec::new(), // Coupled support is checked to have two open sides.
+    };
     let least_scale = p::direct::pml_log_floor(&pml_sides).min(0.0).exp();
     let argument = DiscoveryConfig {
         zero_tolerance: Some(request.discovery.zero_tolerance_at(k0) * least_scale),
@@ -528,7 +749,27 @@ pub(super) fn solve<B: ModalFieldBackend<Region> + Clone>(
     let expected = counted.map(|(n, _)| n);
     let (points, more) = search.roots(interior, counted, request.max_subdivisions);
     unresolved.extend(more);
-    let (modes, groups, singular) = normalise(backend, &stack, points, gap, &request)?;
+    let retained = (request.family == ModeFamily::All).then(|| points.clone());
+    let normalised = normalise(recover, &stack, points, gap, &request);
+    let (modes, groups, singular) = match normalised {
+        Ok(result) => result,
+        Err(cause) => {
+            if let Some(accepted) = retained {
+                return Err(ModalBasisError::Postprocessing(Box::new(
+                    BasisPostprocessingFailure {
+                        request,
+                        expected,
+                        accepted,
+                        unresolved,
+                        window,
+                        window_beta_image: search.image(window),
+                        cause: Box::new(cause),
+                    },
+                )));
+            }
+            return Err(cause);
+        }
+    };
     let window_beta_image = search.image(window);
     let open = search.open.is_some();
     unresolved.extend(singular);
@@ -590,14 +831,14 @@ fn contains(r: Rect<f64>, z: Complex) -> bool {
     r.x_min <= z.re && z.re <= r.x_max && r.y_min <= z.im && z.im <= r.y_max
 }
 
-type Problem = p::InPlaneProblem<Scatter2>;
-type Compiled = p::Compiled<Scatter2>;
-type ChartDomain = p::ProblemDomain<ComplexInPlaneMap<p::J>, Compiled>;
+type Problem<B> = p::InPlaneProblem<B>;
+type Compiled<B> = p::Compiled<B>;
+type ChartDomain<B> = p::ProblemDomain<ComplexInPlaneMap<p::J>, Compiled<B>>;
 
 /// A cell's domain on the direct β chart or the conformal chart.
-enum Domain {
-    Direct(Box<p::direct::DirectDomain<Compiled>>),
-    Chart(Box<ChartDomain>),
+enum Domain<B> {
+    Direct(Box<p::direct::DirectDomain<Compiled<B>>>),
+    Chart(Box<ChartDomain<B>>),
 }
 
 macro_rules! on_domain {
@@ -609,15 +850,19 @@ macro_rules! on_domain {
     };
 }
 
-impl Domain {
+impl<B, E> Domain<B>
+where
+    B: Backend<J, ComplexPlane, Entries = E> + Clone,
+    E: Characteristic,
+{
     /// The characteristic and its derivative in the native coordinate.
-    fn evaluate(&self, problem: &Problem, z: Complex) -> Option<(Complex, Complex)> {
+    fn evaluate(&self, problem: &Problem<B>, z: Complex) -> Option<(Complex, Complex)> {
         on_domain!(self, d => problem.evaluate(d, z).ok().map(|b| (*b.value(), *b.derivative())))
     }
 
     fn search(
         &self,
-        problem: &Problem,
+        problem: &Problem<B>,
         config: ArgumentConfig<f64>,
     ) -> Option<ModalSearchResult<Complex>> {
         on_domain!(self, d => Some(problem.search(d, config).ok()?.into_parts().0))
@@ -625,7 +870,7 @@ impl Domain {
 
     fn corrected(
         &self,
-        problem: &Problem,
+        problem: &Problem<B>,
         seed: Complex,
         config: crate::refinement::ValidatedConfig,
     ) -> Result<(crate::refinement::AcceptedRoot, BranchSignature), BranchFailure> {
@@ -664,23 +909,27 @@ pub(super) trait Cells {
 
 /// The cells of a modal basis: the direct β chart, or the conformal chart
 /// over the whole window for a stack with an open side.
-struct BasisCells<'a> {
-    problem: &'a Problem,
+struct BasisCells<'a, B> {
+    problem: &'a Problem<B>,
     assumption: AnalyticAssumption,
     window: Rect<f64>,
     /// The conformal chart over the whole window, for a stack with an open
     /// side; each cell's chart continues β from it.
-    top: Option<ChartDomain>,
+    top: Option<ChartDomain<B>>,
 }
 
-impl Cells for BasisCells<'_> {
-    type Domain = Domain;
+impl<B, E> Cells for BasisCells<'_, B>
+where
+    B: Backend<J, ComplexPlane, Entries = E> + Clone,
+    E: Characteristic,
+{
+    type Domain = Domain<B>;
 
     /// The domain of `cell`: on the conformal chart with β continued from
     /// the window's chart at its centre, else the direct domain, where a
     /// cell whose PML scale leaves the representable range is `Scale`. Any
     /// other failure is `NonIntegerCount`.
-    fn domain(&self, cell: Rect<f64>) -> Result<Domain, BasisLimit> {
+    fn domain(&self, cell: Rect<f64>) -> Result<Domain<B>, BasisLimit> {
         let bounds = ConformalRegion::new(cell.x_min, cell.x_max, cell.y_min, cell.y_max)
             .map_err(|_| BasisLimit::NonIntegerCount)?;
         if self.top.is_some() {
@@ -718,13 +967,13 @@ impl Cells for BasisCells<'_> {
             })
     }
 
-    fn evaluate(&self, domain: &Domain, z: Complex) -> Option<(Complex, Complex)> {
+    fn evaluate(&self, domain: &Domain<B>, z: Complex) -> Option<(Complex, Complex)> {
         domain.evaluate(self.problem, z)
     }
 
     fn search(
         &self,
-        domain: &Domain,
+        domain: &Domain<B>,
         config: ArgumentConfig<f64>,
     ) -> Option<ModalSearchResult<Complex>> {
         domain.search(self.problem, config)
@@ -732,7 +981,7 @@ impl Cells for BasisCells<'_> {
 
     fn corrected(
         &self,
-        domain: &Domain,
+        domain: &Domain<B>,
         seed: Complex,
         config: crate::refinement::ValidatedConfig,
     ) -> Result<(crate::refinement::AcceptedRoot, BranchSignature), BranchFailure> {
@@ -752,7 +1001,7 @@ impl Cells for BasisCells<'_> {
     }
 
     fn backend(&self) -> &'static str {
-        std::any::type_name::<Scatter2>()
+        std::any::type_name::<B>()
     }
 }
 
@@ -1170,19 +1419,25 @@ fn sign(l: Complex) -> f64 {
 
 /// Normalise, sign and group accepted points already in key order.
 #[allow(clippy::type_complexity)]
-fn normalise<B: ModalFieldBackend<Region> + Clone>(
-    backend: &B,
+fn normalise<F>(
+    recover: &F,
     stack: &ModeStack,
     points: Vec<ModePoint>,
     gap: f64,
     request: &ModalBasisRequest,
-) -> Result<(Vec<BasisMode>, Vec<Vec<usize>>, Vec<BasisGap>), ModalBasisError> {
+) -> Result<(Vec<BasisMode>, Vec<Vec<usize>>, Vec<BasisGap>), ModalBasisError>
+where
+    F: Fn(
+        &ModePoint,
+        &FieldSampling<f64>,
+        FieldRecoverySettings,
+    ) -> Result<Vec<Sample>, Box<FieldRecoveryFailure>>,
+{
     use ModalBasisError::*;
     let n = points.len();
     let k0 = request.k0_cm();
     let layout = Layout::new(stack, 0.0).ok_or(InvalidRequest)?;
     let beta: Vec<_> = points.iter().map(ModePoint::physical_coordinate).collect();
-    let polarisation = request.family.polarisation().ok_or(Family)?;
     let kappas: Vec<Kappas> = points
         .iter()
         .map(|point| point.signature().map_or([None; 2], |s| [s.left, s.right]))
@@ -1195,12 +1450,15 @@ fn normalise<B: ModalFieldBackend<Region> + Clone>(
     let tail = |seeds: &[Vec<Sample>], i: usize, j: usize| {
         tails(&seeds[i], &seeds[j], [kappas[i], kappas[j]], k0, false).map_err(singular)
     };
-    let partition = split_pmls(
-        Layout::partition(&[&layout]),
-        &[(&layout, stack, polarisation)],
-        request.k0_cm(),
-        &beta,
-    );
+    let partition = match request.family.polarisation() {
+        Some(polarisation) => split_pmls(
+            Layout::partition(&[&layout]),
+            &[(&layout, stack, polarisation)],
+            request.k0_cm(),
+            &beta,
+        ),
+        None => Layout::partition(&[&layout]), // Qualified coupled stacks have no PML.
+    };
     let kind = if layout.walls[0].is_some_and(|(_, z)| z == 0.0) {
         SignReference::WallOnFirstInterface
     } else {
@@ -1259,9 +1517,8 @@ fn normalise<B: ModalFieldBackend<Region> + Clone>(
                 .iter()
                 .enumerate()
                 .map(|(mode, point)| {
-                    let mut seed =
-                        seed_samples(point, backend.clone(), &sampling, request.recovery)
-                            .map_err(|source| Fields { mode, source })?;
+                    let mut seed = recover(point, &sampling, request.recovery)
+                        .map_err(|source| Fields { mode, source })?;
                     equivalent(&mut seed, &stretches);
                     Ok::<_, ModalBasisError>(seed)
                 })
