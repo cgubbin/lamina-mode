@@ -271,13 +271,70 @@ fn match_with(
             by_destination[edge.destination].push(edge.source);
         }
     }
+    // A complete positive scalar Sturm family has a fixed node order. An
+    // isolated overlap edge contradicting it is not an established identity.
+    // Add diagnostic alternatives to the ambiguity graph, never an artificial
+    // nonzero overlap or an order-selected replacement match. Existing explicit
+    // ambiguity stays unchanged; hybrid/partial windows gain no such inference.
+    let full_scalar = |b: &GuidedBasis| {
+        b.is_complete()
+            && b.labels.len() == b.modes.len()
+            && b.labels.iter().all(|l| *l != ModeLabel::Hybrid)
+            && b.request.abs_beta[1] >= b.upper_bound
+            && b.request.abs_beta[0] <= b.light_line + b.request.cutoff_margin
+    };
+    let mut diagnostic_by_source = vec![Vec::new(); n];
+    if full_scalar(previous) && full_scalar(basis) {
+        let mut diagnostic_links = Vec::new();
+        for (i, edges) in by_source.iter().enumerate() {
+            if edges.len() != 1 {
+                continue;
+            }
+            let j = edges[0].destination;
+            if by_destination[j].len() != 1 {
+                continue;
+            }
+            let a = previous.labels[i];
+            let b = basis.labels[j];
+            let ia = previous.labels[..i].iter().filter(|l| **l == a).count();
+            let jb = basis.labels[..j].iter().filter(|l| **l == b).count();
+            if a == b && ia == jb {
+                continue;
+            }
+            if let Some((source, _)) = previous
+                .labels
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| **l == b)
+                .nth(jb)
+            {
+                diagnostic_links.push((source, j));
+            }
+            if let Some((destination, _)) = basis
+                .labels
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| **l == a)
+                .nth(ia)
+            {
+                diagnostic_links.push((i, destination));
+            }
+        }
+        for (source, destination) in diagnostic_links {
+            if !by_destination[destination].contains(&source) {
+                // Graph-only evidence: do not invent a numerical overlap.
+                diagnostic_by_source[source].push(destination);
+                by_destination[destination].push(source);
+            }
+        }
+    }
     let mut visited_source = vec![false; n];
     let mut visited_destination = vec![false; m];
     let mut matches = Vec::new();
     let mut ambiguous = Vec::new();
     let mut unmatched_source = Vec::new();
     for (i, edges) in by_source.iter().enumerate() {
-        if edges.is_empty() {
+        if edges.is_empty() && diagnostic_by_source[i].is_empty() {
             unmatched_source.push(i);
             continue;
         }
@@ -290,8 +347,11 @@ fn match_with(
         visited_source[i] = true;
         while let Some(index) = pending.pop() {
             source.push(index);
-            for edge in &by_source[index] {
-                let j = edge.destination;
+            for j in by_source[index]
+                .iter()
+                .map(|edge| edge.destination)
+                .chain(diagnostic_by_source[index].iter().copied())
+            {
                 if !visited_destination[j] {
                     visited_destination[j] = true;
                     destination.push(j);
