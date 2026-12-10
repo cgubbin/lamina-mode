@@ -1,7 +1,7 @@
 //! Overlap correspondences between two guided bases at one wavelength.
 use crate::records as rec;
 use crate::sens::direction;
-use crate::solve::{Failure, M_PER_CM, Solved, recovery_settings, scalar_only};
+use crate::solve::{Failure, M_PER_CM, Solved, recovery_settings};
 use lamina_mode::{GuidedOverlapRegistration, GuidedTrackingError, match_guided_bases};
 use serde::Serialize;
 
@@ -26,8 +26,6 @@ pub fn match_bases(
     minimum_overlap_w_per_m: f64,
     ambiguity_margin: f64,
 ) -> Result<Matching, Failure> {
-    scalar_only(previous, "tracking")?;
-    scalar_only(next, "tracking")?;
     let d = parameter.map(|p| direction(previous, p)).transpose()?;
     let step = match &d {
         Some(d) => Some((d.scalar()?, increment * d.per_unit)),

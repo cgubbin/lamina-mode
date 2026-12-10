@@ -15,7 +15,7 @@ $$
 
 The overlap supplies field information; the prediction helps resolve close matches. The API records a mode's birth, its index in each counted basis, and the station and cause of any loss. An identity is not quietly recycled onto another mode. For complete scalar families, a confident overlap that contradicts node order is reported as an ambiguity component. It is not replaced silently by an order-selected match. Refine the supplied geometry sequence to resolve the step; derivative predictions do not certify a large step by themselves. A mode leaving a restricted search window is unmatched, rather than evidence of physical cutoff.
 
-This geometry-matching interface currently accepts TE or TM bases. Use it with the two-guide example in the [tracking tutorial](../tutorials/mode-tracking.md). It is not a general arbitrary-geometry hybrid-mode tracker.
+This geometry-matching interface accepts scalar TE/TM bases and lossless coupled bases with open isotropic exteriors. Coupled matching uses full-vector fields and their signed unit-power normalisation. Hybrid spectral-order changes are treated conservatively as ambiguity, not resolved by index. Near a crossing, supply closer geometry stations. General lossy tracking and tensor exterior pairings are not supported. Thickness and real diagonal constitutive rates can supply coupled predictions; rotation and off-diagonal prediction directions remain unsupported. See the [tracking tutorial](../tutorials/mode-tracking.md) for a two-guide example.
 
 ## Following a dispersion branch
 

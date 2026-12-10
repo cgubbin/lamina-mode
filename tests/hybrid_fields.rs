@@ -576,3 +576,54 @@ fn rotating_the_optic_axis_opens_an_avoided_crossing_tracked_as_a_subspace() {
     );
     assert!(splits.windows(2).all(|w| w[1] > w[0]));
 }
+
+#[test]
+fn hybrid_tracking_pairing_is_unit_power_and_hermitian_under_exchange() {
+    let request = window(ModeFamily::All, GuidedDirection::Forward);
+    let a = enumerate_guided_modes(film(0.6, 0.7), request).unwrap();
+    let b = enumerate_guided_modes(film(0.601, 0.7), request).unwrap();
+    assert!(a.is_complete() && b.is_complete());
+    let registration = GuidedOverlapRegistration {
+        origins_cm: [0.; 2],
+    };
+    let evaluate = |first: &GuidedBasis, second: &GuidedBasis| {
+        match_guided_bases(
+            first,
+            second,
+            None,
+            registration,
+            0.2,
+            0.01,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let same = evaluate(&a, &a);
+    assert_eq!(same.matches.len(), a.modes.len());
+    for pair in same.matches {
+        assert_eq!(pair.source, pair.destination);
+        assert!((pair.overlap_w_per_m - Complex::from(1.)).norm() < 1e-7);
+    }
+    let ab = evaluate(&a, &b);
+    let ba = evaluate(&b, &a);
+    assert_eq!(ab.matches.len(), a.modes.len());
+    for pair in ab.matches {
+        let reverse = ba
+            .matches
+            .iter()
+            .find(|p| p.source == pair.destination && p.destination == pair.source)
+            .unwrap();
+        assert!((pair.overlap_w_per_m - reverse.overlap_w_per_m.conj()).norm() < 1e-7);
+        // Independent closed-form finite-layer/tail integration is eligible
+        // here because the two stacks have the same interface coordinates.
+        let pa = a.modes[pair.source]
+            .hybrid_power_profile_with(&Scatter4::new(), &FieldSampling::new())
+            .unwrap();
+        let pb = b.modes[pair.destination]
+            .hybrid_power_profile_with(&Scatter4::new(), &FieldSampling::new())
+            .unwrap();
+        let ab = hybrid_power_overlap_with(&Scatter4::new(), [&pa, &pb]).unwrap();
+        let ba = hybrid_power_overlap_with(&Scatter4::new(), [&pb, &pa]).unwrap();
+        assert!((pair.overlap_w_per_m - (ab + ba.conj()) * 0.5).norm() < 1e-7);
+    }
+}
