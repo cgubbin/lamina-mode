@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "lamina-mode"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "approx",
  "argloc",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "lamina-py"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cc",
  "lamina-mode",
