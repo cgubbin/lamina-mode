@@ -108,6 +108,35 @@ pub(super) fn integrate_guided_flux<
     settings: FieldRecoverySettings,
     density: fn(&Sample, &Sample) -> Complex,
 ) -> Result<GuidedOverlap, GuidedOverlapError> {
+    integrate_profiles(modes, registration, density, |mode, sampling| {
+        modes[mode]
+            .guided_power_profile_with(backend.clone(), sampling, settings)
+            .map(|profile| samples(&profile.fields))
+            .map_err(|source| GuidedOverlapError::Field { mode, source })
+    })
+}
+
+pub(super) fn coupled_power_overlap(
+    modes: [&ModePoint; 2],
+    registration: GuidedOverlapRegistration,
+) -> Result<GuidedOverlap, GuidedOverlapError> {
+    integrate_profiles(modes, registration, conjugated, |mode, sampling| {
+        modes[mode]
+            .hybrid_power_profile_with(&lamina_core::Scatter4::new(), sampling)
+            .map(|profile| samples(&profile.fields))
+            .map_err(|source| GuidedOverlapError::Field {
+                mode,
+                source: GuidedPowerError::Integrals(std::sync::Arc::new(source)),
+            })
+    })
+}
+
+fn integrate_profiles(
+    modes: [&ModePoint; 2],
+    registration: GuidedOverlapRegistration,
+    density: fn(&Sample, &Sample) -> Complex,
+    recover: impl Fn(usize, &lamina_core::FieldSampling<f64>) -> Result<Vec<Sample>, GuidedOverlapError>,
+) -> Result<GuidedOverlap, GuidedOverlapError> {
     use GuidedOverlapError::*;
     let [a, b] = modes;
     let ka = a.signature().map_err(|_| IncompatibleWavelength)?.k0;
@@ -124,33 +153,72 @@ pub(super) fn integrate_guided_flux<
         interface_positions(b, registration.origins_cm[1])?,
     ];
     let partition = Layout::partition(&[&layouts[0], &layouts[1]]);
-    let roots = [a, b].map(|point| {
-        point
-            .signature()
-            .ok()
-            .and_then(|sig| sig.open_exteriors())
-            .map(|r| r.map(|r| r.im))
-    });
-    let [Some(left_roots), Some(right_roots)] = roots else {
-        return Err(ClosedStack);
+    let decay = |mode: usize, point: &ModePoint| -> Result<[f64; 2], GuidedOverlapError> {
+        let signature = point.signature().map_err(|_| IncompatibleWavelength)?;
+        let provenance = point.provenance();
+        let coupled = provenance.polarisation().is_none();
+        let stack = provenance.stack();
+        let exterior = |mode, side| GuidedOverlapError::Field {
+            mode,
+            source: GuidedPowerError::Integrals(std::sync::Arc::new(HybridFieldError::Exterior {
+                side: if side == 0 {
+                    lamina_core::StackSide::Left
+                } else {
+                    lamina_core::StackSide::Right
+                },
+            })),
+        };
+        let mut roots = [0.; 2];
+        for (side, material) in [stack.left_exterior(), stack.right_exterior()]
+            .iter()
+            .enumerate()
+        {
+            if coupled && material.class() != lamina_core::ConstitutiveClass::Isotropic {
+                return Err(exterior(mode, side));
+            }
+            let kappa = if coupled {
+                // Isotropy establishes a single exact decay, even if the
+                // retained numerically factored double root has split slightly.
+                let channels = crate::problem::material::exterior_channels(
+                    stack,
+                    signature.k0,
+                    lamina_core::Polarisation::TransverseElectric,
+                )
+                .map_err(|_| exterior(mode, side))?;
+                let mut root = channels[side]
+                    .kappa_squared(signature.k0, signature.k_parallel)
+                    .sqrt();
+                if root.im < 0. {
+                    root = -root;
+                }
+                let retained = signature.pairs[side]
+                    .or_else(|| signature.exteriors()[side].map(|r| [r; 2]))
+                    .ok_or(exterior(mode, side))?;
+                if retained.iter().any(|r| {
+                    !r.re.is_finite()
+                        || !r.im.is_finite()
+                        || (*r - root).norm() > 1e-10 * signature.k0.norm().max(root.norm())
+                }) {
+                    return Err(exterior(mode, side));
+                }
+                root
+            } else {
+                signature.exteriors()[side].ok_or(exterior(mode, side))?
+            };
+            if !kappa.im.is_finite() || kappa.im <= 0. {
+                return Err(exterior(mode, side));
+            }
+            roots[side] = kappa.im;
+        }
+        Ok(roots)
     };
-    let roots = [left_roots, right_roots];
+    let roots = [decay(0, a)?, decay(1, b)?];
     let result = converge(
         &partition,
         || Quadrature,
         |panels, sample_count| {
-            let recover = |mode: usize| {
-                modes[mode]
-                    .guided_power_profile_with(
-                        backend.clone(),
-                        &layouts[mode].sampling(&partition, panels, false),
-                        settings,
-                    )
-                    .map(|profile| samples(&profile.fields))
-                    .map_err(|source| Field { mode, source })
-            };
-            let a = recover(0)?;
-            let b = recover(1)?;
+            let a = recover(0, &layouts[0].sampling(&partition, panels, false))?;
+            let b = recover(1, &layouts[1].sampling(&partition, panels, false))?;
             let value = |i: usize| density(&a[i], &b[i]);
             let tails = [
                 value(0) / (roots[0][0] + roots[1][0]),

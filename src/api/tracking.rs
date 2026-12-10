@@ -1,7 +1,7 @@
 //! Prediction, counted correction and overlap matching for guided bases.
 
 use super::*;
-use lamina_core::Scatter2;
+use lamina_core::{Scatter2, Scatter4};
 
 /// One parameter step at fixed vacuum wavelength and polarization.
 pub struct GuidedTrackingStep {
@@ -92,12 +92,16 @@ pub fn track_guided_basis(
                 .collect::<Option<Vec<_>>>()
         })
         .flatten();
-    let (basis, used_local_correction) = super::guided::search_guided_modes(
-        lamina_core::Scatter2::new(),
-        step.stack,
-        step.window,
-        seeds.as_deref(),
-    )?;
+    let (basis, used_local_correction) = if source_window.family == ModeFamily::All {
+        (enumerate_guided_modes(step.stack, step.window)?, false)
+    } else {
+        super::guided::search_guided_modes(
+            lamina_core::Scatter2::new(),
+            step.stack,
+            step.window,
+            seeds.as_deref(),
+        )?
+    };
     let matching = match_with(
         previous,
         &basis,
@@ -137,14 +141,51 @@ fn predict(
         .modes
         .iter()
         .map(|mode| {
-            mode.guided_beta_sensitivity_with(
-                &backend,
-                perturbation,
-                Default::default(),
-                Default::default(),
-            )
-            .and_then(|result| {
-                let prediction = mode.physical_coordinate().re + increment * result.beta_rate.re;
+            let rate = if mode.provenance().polarisation().is_none() {
+                let provenance = mode.provenance();
+                let stack = provenance.stack();
+                if perturbation.regional_rates().len() != stack.layers_left_to_right().len() + 2 {
+                    return Err(GuidedBetaError::Direction(DirectionError::InvalidGeometry));
+                }
+                let tensor = |isotropic: f64, entries: [f64; 3]| {
+                    std::array::from_fn(|i| {
+                        std::array::from_fn(|j| {
+                            Complex::from(if i == j { isotropic + entries[i] } else { 0. })
+                        })
+                    })
+                };
+                let direction = HybridPerturbation {
+                    thickness_rates: perturbation.thickness_rates().collect(),
+                    k0_rate: 0.,
+                    tensor_rates: perturbation
+                        .regional_rates()
+                        .iter()
+                        .map(|r| {
+                            [
+                                tensor(r.relative_permittivity, r.permittivity_entries),
+                                tensor(r.relative_permeability, r.permeability_entries),
+                            ]
+                        })
+                        .collect(),
+                    origin_velocity: perturbation.interface_velocities()[0],
+                };
+                mode.hybrid_beta_rate_with(&Scatter4::new(), &direction)
+                    .map(|r| r.beta_rate)
+                    .map_err(|e| GuidedBetaError::Evaluation(std::sync::Arc::new(e)))
+            } else {
+                mode.guided_beta_sensitivity_with(
+                    &backend,
+                    perturbation,
+                    Default::default(),
+                    Default::default(),
+                )
+                .map(|r| r.beta_rate)
+            };
+            rate.and_then(|rate| {
+                if rate.im.abs() > 1e-9 * rate.norm().max(1.) {
+                    return Err(GuidedBetaError::Ineligible);
+                }
+                let prediction = mode.physical_coordinate().re + increment * rate.re;
                 if prediction.is_finite() {
                     Ok(prediction)
                 } else {
@@ -224,7 +265,30 @@ fn match_with(
     ambiguity_margin: f64,
     settings: FieldRecoverySettings,
 ) -> Result<GuidedBasisMatching, GuidedTrackingError> {
-    let backend = Scatter2::new();
+    match_with_pairing(
+        previous,
+        basis,
+        predictions,
+        minimum_overlap,
+        ambiguity_margin,
+        |a, b| {
+            if previous.request.family == ModeFamily::All {
+                super::overlap::coupled_power_overlap([a, b], registration)
+            } else {
+                guided_power_overlap_with(&Scatter2::new(), [a, b], registration, settings)
+            }
+        },
+    )
+}
+
+fn match_with_pairing(
+    previous: &GuidedBasis,
+    basis: &GuidedBasis,
+    predictions: &[Result<f64, GuidedBetaError>],
+    minimum_overlap: f64,
+    ambiguity_margin: f64,
+    pairing: impl Fn(&ModePoint, &ModePoint) -> Result<GuidedOverlap, GuidedOverlapError>,
+) -> Result<GuidedBasisMatching, GuidedTrackingError> {
     let n = previous.modes.len();
     let m = basis.modes.len();
     let mut row_best = vec![0.0_f64; n];
@@ -236,12 +300,11 @@ fn match_with(
             .copied()
             .unwrap_or(a.physical_coordinate().re);
         for (j, b) in basis.modes.iter().enumerate() {
-            let pair = guided_power_overlap_with(&backend, [a, b], registration, settings)
-                .map_err(|error| GuidedTrackingError::Overlap {
-                    source_index: i,
-                    destination_index: j,
-                    error,
-                })?;
+            let pair = pairing(a, b).map_err(|error| GuidedTrackingError::Overlap {
+                source_index: i,
+                destination_index: j,
+                error,
+            })?;
             let overlap = pair.power_w_per_m.norm();
             if overlap < minimum_overlap {
                 continue;
@@ -275,16 +338,18 @@ fn match_with(
     // isolated overlap edge contradicting it is not an established identity.
     // Add diagnostic alternatives to the ambiguity graph, never an artificial
     // nonzero overlap or an order-selected replacement match. Existing explicit
-    // ambiguity stays unchanged; hybrid/partial windows gain no such inference.
-    let full_scalar = |b: &GuidedBasis| {
+    // ambiguity stays unchanged. Hybrid order changes diagnose uncertainty only;
+    // partial windows gain no such inference.
+    let full_window = |b: &GuidedBasis| {
         b.is_complete()
             && b.labels.len() == b.modes.len()
-            && b.labels.iter().all(|l| *l != ModeLabel::Hybrid)
             && b.request.abs_beta[1] >= b.upper_bound
             && b.request.abs_beta[0] <= b.light_line + b.request.cutoff_margin
     };
     let mut diagnostic_by_source = vec![Vec::new(); n];
-    if full_scalar(previous) && full_scalar(basis) {
+    if full_window(previous) && full_window(basis) {
+        let hybrid = previous.labels.contains(&ModeLabel::Hybrid)
+            || basis.labels.contains(&ModeLabel::Hybrid);
         let mut diagnostic_links = Vec::new();
         for (i, edges) in by_source.iter().enumerate() {
             if edges.len() != 1 {
@@ -292,6 +357,19 @@ fn match_with(
             }
             let j = edges[0].destination;
             if by_destination[j].len() != 1 {
+                continue;
+            }
+            if hybrid {
+                // Spectral-order changes can conceal crossings/turning points.
+                // Diagnose uncertainty; never force an index-selected match.
+                if i != j {
+                    if j < n {
+                        diagnostic_links.push((j, j));
+                    }
+                    if i < m {
+                        diagnostic_links.push((i, i));
+                    }
+                }
                 continue;
             }
             let a = previous.labels[i];

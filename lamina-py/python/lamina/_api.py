@@ -2802,11 +2802,16 @@ def track_guided_modes(
     within `ambiguity_margin` of the best score on both sides. When `parameter`
     is given with its `values` (one per stack, SI), each mode's β predicted along
     it breaks overlap ties. Modes appearing later are followed from the step
-    where they appear. TE or TM bases only; modes of the coupled channel raise
-    `InvalidInput`. Contradictory scalar-order overlap edges are ambiguous,
+    where they appear. Lossless coupled bases with open isotropic exteriors
+    use full-vector unit-power profiles. Non-Hermitian tracking is unsupported.
+    Contradictory scalar-order overlap edges are ambiguous,
     rather than silently replacing branch identity. Cutoff needs individual
     absence in a complete full-range scalar basis; restricted windows do not
-    certify physical cutoff. Refine the caller-supplied stacks if ambiguous.
+    certify physical cutoff. Hybrid spectral-order changes are also treated
+    conservatively as uncertainty, never as an index-selected replacement.
+    Refine the caller-supplied stacks if ambiguous. Coupled derivative predictions
+    accept thickness and real diagonal constitutive rates; tensor rotations
+    are not accepted as prediction directions by this interface.
     """
     stacks = list(stacks)
     if not stacks:
