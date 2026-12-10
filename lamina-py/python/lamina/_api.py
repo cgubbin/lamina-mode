@@ -3350,8 +3350,13 @@ class ModalBasis(_Record):
     ) -> FieldIntegrals:
         """Closed-form region integrals of two modes of this basis at its own
         normalisation: unit unconjugated self-pairing, so "cross" sums to 1 W/m on
-        the diagonal and to 0 between distinct modes. Forms are as for
-        `GuidedBasis.field_integrals`.
+        the diagonal. Forms are as for `GuidedBasis.field_integrals`. Scalar
+        and coupled bases use their retained field space. This bilinear scale
+        is not unit Hermitian power or physical pole normalisation; request
+        "power_flux" to measure the former. Distinct coupled fields need not
+        be orthogonal under every requested form. Energy entries retain their
+        defined constitutive weights; no dispersive stored-energy correction
+        is inferred.
 
         Leaky modes (fields growing into an open exterior) and ill-conditioned
         modes raise `InvalidInput`; a PML side raises `UnsupportedTermination`.
