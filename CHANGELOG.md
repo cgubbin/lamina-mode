@@ -4,7 +4,14 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
-## 0.5.0 (release candidate)
+## 0.5.1 (release candidate)
+
+- Prevent contradictory coarse scalar overlap matches from silently changing branch identity or misclassifying a surviving mode as cut off. Restricted search-window exits remain unmatched.
+- Dispatch coupled modal-basis field integrals to Scatter4. Preserve complex bilinear and Hermitian pairings, custom forms and analytic exterior tails.
+- Support fixed-wavelength geometry tracking of lossless coupled guided bases with open isotropic exteriors using full-vector unit-power profiles. Report hybrid spectral-order changes as ambiguity; do not select replacement identities by index. General lossy tracking, tensor exterior pairing and rotation prediction directions remain unsupported.
+- Preserve public signatures, error-enum variants, numerical conventions and the Rust1.94 minimum. Published Green Python's >=0.5,<0.6 dependency remains compatible; no Green package update is required for these fixes.
+
+## 0.5.0
 
 - Add coupled complex-window modal bases for supported passive reciprocal tensors, full-vector fields and retained accepted roots when postprocessing fails. Keep real guided enumeration lossless and provide explicit complex-window guidance.
 - Use unsplit Transfer4 matching for coupled spectral counts, independently of Scatter4 field recovery. Preserve explicit failures for unsupported boundaries, materials and unresolved conditioning; scalar search conventions are unchanged.
