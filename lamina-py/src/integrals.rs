@@ -116,9 +116,13 @@ pub fn modal_field_integrals(
             ))
         })
     };
-    let result = mode(first)?
-        .field_integrals_with(mode(second)?, &Scatter2::new(), &forms)
-        .map_err(failure)?;
+    let (a, b) = (mode(first)?, mode(second)?);
+    let result = if solved.basis.request.family == lamina_mode::ModeFamily::All {
+        a.field_integrals_with(b, &Scatter4::new(), &forms)
+    } else {
+        a.field_integrals_with(b, &Scatter2::new(), &forms)
+    }
+    .map_err(failure)?;
     Ok(record(
         solved.record.assumption.clone(),
         solved.record.input_hash.clone(),
