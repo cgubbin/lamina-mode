@@ -27,6 +27,7 @@ import numpy as np
 from . import _native
 from ._native import (
     DerivativesFailed,
+    AccuracyUnavailable,
     EnumerationFailed,
     FieldsFailed,
     IntegrationFailed,
@@ -127,6 +128,10 @@ __all__ = [
     "FieldsFailed",
     "DerivativesFailed",
     "IntegrationFailed",
+    "AccuracyUnavailable",
+    "AccuracyComponent",
+    "BetaAccuracyEvidence",
+    "BetaAccuracy",
 ]
 
 SCHEMA_VERSION: int = _native.SCHEMA_VERSION
@@ -1463,6 +1468,22 @@ class GuidedBasis(_Record):
         text = self._solver().group_index(int(mode_index), float(tolerance))
         return GroupIndex.from_dict(json.loads(text))
 
+
+    def beta_accuracy(self, mode_index: int, relative_tolerance: float = 0.01,
+                      absolute_tolerance_rad_per_m: float = 0.0) -> BetaAccuracy:
+        """Assess the numerical resolution of beta's real and imaginary parts.
+
+        The retained source gauge and a derivative-confirmed native round-off
+        floor are required. Missing evidence raises `AccuracyUnavailable`.
+        The result is an empirical indicator, not a rigorous error bound.
+        Raw mode values, field qualification and count completeness are unchanged.
+        Use `quality.imaginary.require_value()` before attenuation calculations.
+        The local analytic-domain convention is the same as for sensitivities.
+        """
+        text = self._solver().beta_accuracy(int(mode_index), float(relative_tolerance),
+                                          float(absolute_tolerance_rad_per_m))
+        return BetaAccuracy.from_dict(json.loads(text))
+
     def field_integrals(
         self,
         first_mode: int,
@@ -2079,6 +2100,105 @@ class GroupIndex(_Record):
             d["tolerance"],
             Conditioning.from_dict(d["conditioning"]),
         )
+
+
+@dataclass(frozen=True)
+class AccuracyComponent:
+    """Signed beta component and an empirical indicator, all in rad/m.
+
+    `estimated_resolved` means the indicator meets the requested tolerance;
+    it is not a rigorous error bound or a physical accuracy certificate.
+    """
+    value_rad_per_m: float
+    absolute_error_indicator_rad_per_m: float
+    relative_error_indicator: float | None
+    requested_tolerance_rad_per_m: float
+    status: Literal["estimated_resolved", "unresolved"]
+
+    def require_value(self) -> float:
+        """Return the signed component only when its assessment passes."""
+        values = (self.value_rad_per_m, self.absolute_error_indicator_rad_per_m,
+                  self.requested_tolerance_rad_per_m)
+        if (not all(math.isfinite(v) for v in values)
+            or self.absolute_error_indicator_rad_per_m < 0
+            or self.requested_tolerance_rad_per_m < 0
+            or self.status != "estimated_resolved"
+            or self.absolute_error_indicator_rad_per_m > self.requested_tolerance_rad_per_m):
+            raise AccuracyUnavailable("beta component accuracy is unresolved or unavailable")
+        return self.value_rad_per_m
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in (
+            "value_rad_per_m", "absolute_error_indicator_rad_per_m",
+            "relative_error_indicator", "requested_tolerance_rad_per_m", "status")}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> AccuracyComponent:
+        return cls(**{name: d[name] for name in (
+            "value_rad_per_m", "absolute_error_indicator_rad_per_m",
+            "relative_error_indicator", "requested_tolerance_rad_per_m", "status")})
+
+
+@dataclass(frozen=True)
+class BetaAccuracyEvidence:
+    native_coordinate: complex
+    native_characteristic: complex
+    native_derivative: complex
+    native_residual_floor: float
+    physical_characteristic: complex
+    physical_beta_derivative_per_rad_per_m: complex
+    physical_newton_correction_rad_per_m: complex
+    mapped_roundoff_indicator_rad_per_m: float
+    indicator_is_bound: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: _pair(getattr(self, name)) if name in (
+            "native_coordinate", "native_characteristic", "native_derivative",
+            "physical_characteristic", "physical_beta_derivative_per_rad_per_m",
+            "physical_newton_correction_rad_per_m") else getattr(self, name)
+            for name in self.__dataclass_fields__}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> BetaAccuracyEvidence:
+        return cls(**{name: _c(d[name]) if name in (
+            "native_coordinate", "native_characteristic", "native_derivative",
+            "physical_characteristic", "physical_beta_derivative_per_rad_per_m",
+            "physical_newton_correction_rad_per_m") else d[name]
+            for name in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True, eq=False)
+class BetaAccuracy(_Record):
+    """Owned fixed-frequency beta assessment; independent of basis completeness."""
+    conventions: Mapping[str, str]
+    assumption: str
+    input_hash: str
+    mode_index: int
+    source_backend: str
+    relative_tolerance: float
+    absolute_tolerance_rad_per_m: float
+    real: AccuracyComponent
+    imaginary: AccuracyComponent
+    evidence: BetaAccuracyEvidence
+    _kind = "beta_accuracy"
+
+    @property
+    def beta_rad_per_m(self) -> complex:
+        return complex(self.real.value_rad_per_m, self.imaginary.value_rad_per_m)
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(schema="lamina.beta_accuracy", schema_version=1,
+            conventions=dict(self.conventions), assumption=self.assumption,
+            input_hash=self.input_hash, mode_index=self.mode_index, source_backend=self.source_backend,
+            relative_tolerance=self.relative_tolerance, absolute_tolerance_rad_per_m=self.absolute_tolerance_rad_per_m,
+            real=self.real.to_dict(), imaginary=self.imaginary.to_dict(), evidence=self.evidence.to_dict())
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> BetaAccuracy:
+        return cls(MappingProxyType(dict(d["conventions"])), d["assumption"], d["input_hash"],
+            d["mode_index"], d["source_backend"], d["relative_tolerance"], d["absolute_tolerance_rad_per_m"],
+            AccuracyComponent.from_dict(d["real"]), AccuracyComponent.from_dict(d["imaginary"]),
+            BetaAccuracyEvidence.from_dict(d["evidence"]))
 
 
 # ---------------------------------------------------------------- pairings
@@ -3354,6 +3474,22 @@ class ModalBasis(_Record):
         away from an interface is not on it.
         """
         return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
+
+
+    def beta_accuracy(self, mode_index: int, relative_tolerance: float = 0.01,
+                      absolute_tolerance_rad_per_m: float = 0.0) -> BetaAccuracy:
+        """Assess the numerical resolution of beta's real and imaginary parts.
+
+        The retained source gauge and a derivative-confirmed native round-off
+        floor are required. Missing evidence raises `AccuracyUnavailable`.
+        The result is an empirical indicator, not a rigorous error bound.
+        Raw mode values, field qualification and count completeness are unchanged.
+        Use `quality.imaginary.require_value()` before attenuation calculations.
+        The local analytic-domain convention is the same as for sensitivities.
+        """
+        text = self._solver().beta_accuracy(int(mode_index), float(relative_tolerance),
+                                          float(absolute_tolerance_rad_per_m))
+        return BetaAccuracy.from_dict(json.loads(text))
 
     def field_integrals(
         self,

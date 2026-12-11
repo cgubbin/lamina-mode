@@ -17,6 +17,7 @@
 //! }
 //! ```
 mod basis;
+mod beta_accuracy;
 mod coupling;
 mod derivatives;
 mod diagnostic;
@@ -43,6 +44,7 @@ mod sensitivity;
 mod tabulated;
 mod tracking;
 pub use basis::*;
+pub use beta_accuracy::*;
 pub use coupling::*;
 pub use derivatives::*;
 pub use field_integrals::*;

@@ -184,3 +184,27 @@ def test_new_coupled_basis_runs_inside_ieee_boundary(controls, mode):
         assert tuple(a.tobytes() for a in actual) == tuple(a.tobytes() for a in reference)
     finally:
         dll.fenv_set(original)
+
+@pytest.mark.parametrize("mode", [0, 0x8000, 0x40, 0x8040])
+def test_beta_accuracy_restores_controls_on_result_and_failure(controls, mode):
+    from test_beta_accuracy import solve
+    basis = solve(2e-6, (1e-20, 1e-10))
+    expected = basis.beta_accuracy(0).to_json()
+    dll, _ = controls
+    original = dll.fenv_get()
+    saved = 0x1FA1 | mode
+    try:
+        dll.fenv_set(saved)
+        q = basis.beta_accuracy(0)
+        assert dll.fenv_get() == saved
+        actual = q.to_json()
+        assert dll.fenv_get() == saved
+        assert actual == expected
+        with pytest.raises(lamina.AccuracyUnavailable):
+            q.imaginary.require_value()
+        assert dll.fenv_get() == saved
+        with pytest.raises(lamina.InvalidInput):
+            basis.beta_accuracy(0, relative_tolerance=-1.)
+        assert dll.fenv_get() == saved
+    finally:
+        dll.fenv_set(original)
