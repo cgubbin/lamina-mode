@@ -1,4 +1,5 @@
-//! The serialised form of inputs and results: schema version 2.
+//! Versioned serialised inputs/results. Existing records use version 2;
+//! the independent beta-accuracy record starts at version 1.
 //!
 //! Every record names its schema and version and carries the conventions it
 //! was produced under. Serialisation is JSON with fields in declaration order,
@@ -14,6 +15,7 @@ pub const BASIS_SCHEMA: &str = "lamina.guided_basis";
 pub const PROFILE_SCHEMA: &str = "lamina.guided_profile";
 pub const DERIVATIVES_SCHEMA: &str = "lamina.local_derivatives";
 pub const SENSITIVITY_SCHEMA: &str = "lamina.guided_sensitivity";
+pub const BETA_ACCURACY_SCHEMA: &str = "lamina.beta_accuracy";
 pub const GROUP_INDEX_SCHEMA: &str = "lamina.group_index";
 pub const POWER_OVERLAP_SCHEMA: &str = "lamina.guided_power_overlap";
 pub const OVERLAP_SENSITIVITY_SCHEMA: &str = "lamina.guided_overlap_sensitivity";
@@ -1162,6 +1164,7 @@ pub struct BasisLocalCoupling {
 /// Records with a schema identity that can be checked after deserialisation.
 pub trait Record: Serialize + for<'de> Deserialize<'de> {
     const SCHEMA: &'static str;
+    const VERSION: u32 = SCHEMA_VERSION;
     fn identity(&self) -> (&str, u32);
     /// Conventions, where the record carries them.
     fn conventions(&self) -> Option<&Conventions> {
@@ -1367,9 +1370,10 @@ pub fn check_identity<R: Record>(record: &R) -> Result<(), String> {
     if schema != R::SCHEMA {
         return Err(format!("expected schema {}, found {schema}", R::SCHEMA));
     }
-    if version != SCHEMA_VERSION {
+    if version != R::VERSION {
         return Err(format!(
-            "schema version {version} is not supported (this build reads {SCHEMA_VERSION})"
+            "schema version {version} is not supported (this build reads {})",
+            R::VERSION
         ));
     }
     if let Some(conventions) = record.conventions()
@@ -1415,4 +1419,131 @@ pub struct FiniteFieldEvidence {
     pub reflected_boundary_defect: f64,
     pub reflected_characteristic: C2,
     pub leakage_accuracy: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AccuracyComponent {
+    pub value_rad_per_m: f64,
+    pub absolute_error_indicator_rad_per_m: f64,
+    pub relative_error_indicator: Option<f64>,
+    pub requested_tolerance_rad_per_m: f64,
+    pub status: String,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BetaAccuracyEvidence {
+    pub native_coordinate: C2,
+    pub native_characteristic: C2,
+    pub native_derivative: C2,
+    pub native_residual_floor: f64,
+    pub physical_characteristic: C2,
+    pub physical_beta_derivative_per_rad_per_m: C2,
+    pub physical_newton_correction_rad_per_m: C2,
+    pub mapped_roundoff_indicator_rad_per_m: f64,
+    pub indicator_is_bound: bool,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BetaAccuracy {
+    pub schema: String,
+    pub schema_version: u32,
+    pub conventions: Conventions,
+    pub assumption: String,
+    pub input_hash: String,
+    pub mode_index: usize,
+    pub source_backend: String,
+    pub relative_tolerance: f64,
+    pub absolute_tolerance_rad_per_m: f64,
+    pub real: AccuracyComponent,
+    pub imaginary: AccuracyComponent,
+    pub evidence: BetaAccuracyEvidence,
+}
+impl Record for BetaAccuracy {
+    const SCHEMA: &'static str = BETA_ACCURACY_SCHEMA;
+    const VERSION: u32 = 1;
+    fn identity(&self) -> (&str, u32) {
+        (&self.schema, self.schema_version)
+    }
+    fn conventions(&self) -> Option<&Conventions> {
+        Some(&self.conventions)
+    }
+    fn check(&self) -> Result<(), String> {
+        if !self.relative_tolerance.is_finite()
+            || self.relative_tolerance < 0.0
+            || !self.absolute_tolerance_rad_per_m.is_finite()
+            || self.absolute_tolerance_rad_per_m < 0.0
+            || self.evidence.indicator_is_bound
+        {
+            return Err("invalid beta accuracy controls or bound claim".into());
+        }
+        let e = &self.evidence;
+        for pair in [
+            e.native_coordinate,
+            e.native_characteristic,
+            e.native_derivative,
+            e.physical_characteristic,
+            e.physical_beta_derivative_per_rad_per_m,
+            e.physical_newton_correction_rad_per_m,
+        ] {
+            if !pair.into_iter().all(f64::is_finite) {
+                return Err("nonfinite accuracy source evidence".into());
+            }
+        }
+        if !e.native_residual_floor.is_finite()
+            || e.native_residual_floor <= 0.0
+            || !e.mapped_roundoff_indicator_rad_per_m.is_finite()
+            || e.mapped_roundoff_indicator_rad_per_m <= 0.0
+        {
+            return Err("accuracy floor must be finite and positive".into());
+        }
+        let indicator = e.physical_newton_correction_rad_per_m[0]
+            .hypot(e.physical_newton_correction_rad_per_m[1])
+            .max(e.mapped_roundoff_indicator_rad_per_m);
+        if !indicator.is_finite() {
+            return Err("nonfinite accuracy indicator".into());
+        }
+        for c in [&self.real, &self.imaginary] {
+            if ![
+                c.value_rad_per_m,
+                c.absolute_error_indicator_rad_per_m,
+                c.requested_tolerance_rad_per_m,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+                || c.absolute_error_indicator_rad_per_m < 0.0
+                || c.requested_tolerance_rad_per_m < 0.0
+                || c.relative_error_indicator
+                    .is_some_and(|r| !r.is_finite() || r < 0.0)
+            {
+                return Err("nonfinite or negative beta accuracy evidence".into());
+            }
+            let expected_limit = self.absolute_tolerance_rad_per_m
+                + self.relative_tolerance * c.value_rad_per_m.abs();
+            let close = |a: f64, b: f64| {
+                a.is_finite()
+                    && b.is_finite()
+                    && (a - b).abs() <= 64.0 * f64::EPSILON * a.abs().max(b.abs())
+            };
+            if !close(c.absolute_error_indicator_rad_per_m, indicator)
+                || !close(c.requested_tolerance_rad_per_m, expected_limit)
+            {
+                return Err("component indicator or tolerance contradicts its evidence".into());
+            }
+            let relative = indicator / c.value_rad_per_m.abs();
+            match c.relative_error_indicator {
+                Some(r) if c.value_rad_per_m != 0.0 && close(r, relative) => {}
+                None if c.value_rad_per_m == 0.0 || !relative.is_finite() => {}
+                _ => return Err("inconsistent relative accuracy indicator".into()),
+            }
+            match c.status.as_str() {
+                "estimated_resolved"
+                    if c.absolute_error_indicator_rad_per_m <= c.requested_tolerance_rad_per_m => {}
+                "unresolved"
+                    if c.absolute_error_indicator_rad_per_m >= c.requested_tolerance_rad_per_m => {}
+                _ => return Err("component status contradicts its numerical indicator".into()),
+            }
+        }
+        Ok(())
+    }
 }

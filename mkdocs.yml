@@ -63,6 +63,7 @@ nav:
       - Design API examples: tutorials/design.md
   - Concepts:
       - The modal problem: guides/modes.md
+      - Mode accuracy: guides/mode-accuracy.md
       - Full anisotropy and kernels: guides/full-anisotropy.md
       - Derivatives into observables: guides/derivatives.md
       - Quasinormal modes: guides/qnms.md

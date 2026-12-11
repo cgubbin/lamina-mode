@@ -9,6 +9,7 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+mod accuracy;
 mod basis;
 mod continuation;
 mod integrals;
@@ -65,6 +66,12 @@ create_exception!(
     DerivativesFailed,
     LaminaError,
     "Local derivative evaluation failed."
+);
+create_exception!(
+    _native,
+    AccuracyUnavailable,
+    LaminaError,
+    "Requested coordinate accuracy is unresolved or unavailable."
 );
 create_exception!(
     _native,
@@ -128,6 +135,40 @@ struct NativeBasis {
 
 #[pymethods]
 impl NativeBasis {
+    fn beta_accuracy(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        relative_tolerance: f64,
+        absolute_tolerance_rad_per_m: f64,
+    ) -> PyResult<String> {
+        let point = self
+            .solved
+            .basis
+            .modes
+            .get(mode_index)
+            .ok_or_else(|| InvalidInput::new_err("mode index out of range"))?;
+        let record = py
+            .detach(|| {
+                accuracy::record(
+                    point,
+                    &self.solved.record.input_hash,
+                    &self.solved.record.assumption,
+                    mode_index,
+                    relative_tolerance,
+                    absolute_tolerance_rad_per_m,
+                )
+            })
+            .map_err(|e| {
+                if matches!(e, lamina_mode::BetaAccuracyError::InvalidSettings) {
+                    InvalidInput::new_err(e.to_string())
+                } else {
+                    AccuracyUnavailable::new_err(format!("{e}: {e:?}"))
+                }
+            })?;
+        json(&record)
+    }
+
     /// Canonical serialised basis.
     fn record_json(&self) -> PyResult<String> {
         json(&self.solved.record)
@@ -361,6 +402,41 @@ struct NativeModalBasis {
 
 #[pymethods]
 impl NativeModalBasis {
+    fn beta_accuracy(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        relative_tolerance: f64,
+        absolute_tolerance_rad_per_m: f64,
+    ) -> PyResult<String> {
+        let point = self
+            .solved
+            .basis
+            .modes
+            .get(mode_index)
+            .map(|m| &m.point)
+            .ok_or_else(|| InvalidInput::new_err("mode index out of range"))?;
+        let record = py
+            .detach(|| {
+                accuracy::record(
+                    point,
+                    &self.solved.record.input_hash,
+                    &self.solved.record.assumption,
+                    mode_index,
+                    relative_tolerance,
+                    absolute_tolerance_rad_per_m,
+                )
+            })
+            .map_err(|e| {
+                if matches!(e, lamina_mode::BetaAccuracyError::InvalidSettings) {
+                    InvalidInput::new_err(e.to_string())
+                } else {
+                    AccuracyUnavailable::new_err(format!("{e}: {e:?}"))
+                }
+            })?;
+        json(&record)
+    }
+
     /// Canonical serialised basis.
     fn record_json(&self) -> PyResult<String> {
         json(&self.solved.record)
@@ -716,6 +792,7 @@ fn canonical(kind: &str, json: &str) -> PyResult<(String, String)> {
         "local_derivatives" => go::<rec::LocalDerivatives>(json),
         "guided_sensitivity" => go::<rec::GuidedSensitivity>(json),
         "group_index" => go::<rec::GroupIndex>(json),
+        "beta_accuracy" => go::<rec::BetaAccuracy>(json),
         "field_integrals" => go::<rec::FieldIntegrals>(json),
         "guided_power_overlap" => go::<rec::PowerOverlap>(json),
         "guided_overlap_sensitivity" => go::<rec::OverlapSensitivity>(json),
@@ -830,6 +907,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FieldsFailed", py.get_type::<FieldsFailed>())?;
     m.add("DerivativesFailed", py.get_type::<DerivativesFailed>())?;
     m.add("IntegrationFailed", py.get_type::<IntegrationFailed>())?;
+    m.add("AccuracyUnavailable", py.get_type::<AccuracyUnavailable>())?;
     m.add_class::<NativeBasis>()?;
     m.add_class::<NativeModalBasis>()?;
     m.add_class::<NativePartialModalBasis>()?;

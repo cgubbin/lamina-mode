@@ -459,3 +459,7 @@ basis; the wavelengths must then be monotone and the open exteriors
 isotropic. A mode lost to
 cutoff is certified absent; one lost in an incomplete basis is
 "unresolved". Modes appearing later are followed from where they appear.
+
+## Propagation-constant accuracy
+
+`basis.beta_accuracy(mode_index, relative_tolerance=0.01, absolute_tolerance_rad_per_m=0.0)` returns an owned `BetaAccuracy` assessment. Both guided and windowed modal bases expose this method. Use `quality.imaginary.require_value()` for guarded component access; unresolved or unavailable accuracy raises `AccuracyUnavailable`. See [mode accuracy](guides/mode-accuracy.md) for units, evidence and limitations.
