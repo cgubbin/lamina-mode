@@ -81,3 +81,56 @@ physical beta derivatives. It does not assess complex-frequency poles. Field
 reconstruction and normalisation retain their separate qualifications. In an
 absorbing stack, imaginary beta includes material loss; this assessment does not
 separate absorption from radiated power.
+
+## Refining a weak imaginary component
+
+When accurate attenuation matters, request physical-coordinate refinement:
+
+```python
+finished = basis.refine_beta(0)
+print(finished.n_eff)
+beta_imag = finished.imaginary.require_value()  # rad/m
+```
+
+This is an explicit extra calculation. It returns a corrected propagation
+constant and its own evidence, leaving `basis.modes`, the source search and
+existing basis records unchanged. `finished.original_beta_rad_per_m` retains
+the starting value. Use the finished coordinate for an attenuation calculation;
+existing field and normalisation APIs retain their separate qualifications and
+continue to use the original basis points.
+
+The initial support is isolated fixed-frequency scalar modes of lossless
+isotropic open stacks, including eligible separable modes discovered on the
+coupled channel. Genuinely coupled tensor stacks, closed boundaries, singular
+matching charts and unresolved component accuracy raise `RefinementFailed`.
+No radiation, residue or field normalisation accuracy is inferred from the
+coordinate result.
+
+The calculation matches continuous scalar Maxwell states in a finite layer.
+For an evanescent segment it retains the exponentially small correction to the
+limiting state ratio explicitly, instead of subtracting nearly equal phase
+terms. Physical beta derivatives propagate through the same calculation as
+jets. Two fixed matching locations provide a stability check; their agreement
+is evidence, not a rigorous error bound. An explicit location can be supplied
+with `matching_z_m`; it stays fixed throughout the iterations. The algorithm
+does not silently move away from a singular requested location.
+
+For positive lossless materials with two decaying exterior branches, the
+bound-state problem is self-adjoint and beta is real. Such a result explicitly
+reports `real_axis_enforced=True`. This restriction is not applied to a leaky
+mode with a propagating exterior channel.
+
+The result has a separate `lamina.physical_beta_refinement` record:
+
+```python
+text = finished.to_json()
+again = lamina.BetaRefinement.from_json(text)
+assert again == finished
+```
+
+The record retains the source backend/channel, native coordinate and its units,
+original characteristic evidence, exterior roots, matching locations,
+convergence work and conditioning indicators. Source characteristic evidence
+is not reused as an error bound for the physical matching calculation.
+Deserialisation checks record consistency; it does not independently validate
+the physical problem represented by a supplied record.

@@ -107,7 +107,7 @@ pub enum BetaAccuracyError {
     },
 }
 
-fn component(
+pub(super) fn component(
     value: f64,
     indicator: f64,
     settings: BetaAccuracySettings,

@@ -7,7 +7,7 @@
       "version": "0.3.4"
     },
     "lamina-core": {
-      "ref": "f91bc683095b813a4560a067b40390d0257f9f5d",
+      "ref": "2da0a8d6db27236046a0d2e6cdfb2948a8041620",
       "version": "0.2.7"
     },
     "lamina-units": {
@@ -23,6 +23,7 @@
     "Reviewed source integration, 29 November 2026; numerical test/reference inputs are retained in this source tree.",
     "Additive constitutive snapshot bridge; retained mode/Python and Green independent radiation reference gates, 6 December 2026.",
     "Explicit finite-distance SOI recovery: six TE/TM cases checked against independent 120-digit scalar Maxwell fields; separate sheet/off-root controls and unchanged strict gates. See docs/finite-distance-fields.md and tests/finite_distance_fields.rs.",
-    "Coupled complex-window roots and vector fields qualified against independent Maxwell matching; explicit basis/pole-normalisation distinction and native IEEE boundary qualification. See docs/complex-coupled-basis.md, docs/floating-point-environment.md and maintained regressions."
+    "Coupled complex-window roots and vector fields qualified against independent Maxwell matching; explicit basis/pole-normalisation distinction and native IEEE boundary qualification. See docs/complex-coupled-basis.md, docs/floating-point-environment.md and maintained regressions.",
+    "Explicit physical-beta finishing with immutable native evidence: independent weak scalar references, TE/TM factors, matching-location stability, source-channel preservation and protected Python boundary checks. See tests/physical_beta_refinement.rs and lamina-py/tests/test_beta_refinement.py."
   ]
 }

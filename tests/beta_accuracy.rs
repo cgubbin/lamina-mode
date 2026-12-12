@@ -68,7 +68,11 @@ fn weak_imaginary_components_are_unresolved_without_discarding_counted_roots() {
         assert_eq!(evidence.value, point.evidence().value);
         if resolved {
             // Independent 90-digit scalar Maxwell roots, rounded to f64.
-            let reference_im = if t < 0.75e-6 { 1.848_508_248_942_326_4e-5 } else { 8.707_444_968_441_698e-10 };
+            let reference_im = if t < 0.75e-6 {
+                1.848_508_248_942_326_4e-5
+            } else {
+                8.707_444_968_441_698e-10
+            };
             let n = before / point.signature().unwrap().k0;
             assert!((n.im / reference_im - 1.0).abs() < 1e-6);
         }
