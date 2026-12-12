@@ -4,7 +4,14 @@ The Lamina crates use independent package versions. Compatibility is validated
 for an explicit source/artifact tuple; it does not require equal version numbers.
 Each entry names any shared convention it changes.
 
-## 0.5.1 (release candidate)
+## 0.5.2 (2026-12-12)
+
+- Qualify imaginary propagation constants explicitly and reject unresolved values when a resolved attenuation is requested.
+- Stabilise scalar group derivatives near cutoff without changing the spectral or field conventions.
+- Add optional `refine_beta` finishing for independently qualified isolated scalar/separable poles. Preserve the original discovery evidence and return separate component-level evidence; normal enumeration does not incur the finishing cost.
+- Require core 0.2.8 for stable scalar state-ratio propagation. Preserve existing basis records, public Green compatibility and Rust minimum requirements.
+
+## 0.5.1
 
 - Prevent contradictory coarse scalar overlap matches from silently changing branch identity or misclassifying a surviving mode as cut off. Restricted search-window exits remain unmatched.
 - Dispatch coupled modal-basis field integrals to Scatter4. Preserve complex bilinear and Hermitian pairings, custom forms and analytic exterior tails.
