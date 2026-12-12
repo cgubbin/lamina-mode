@@ -463,3 +463,10 @@ cutoff is certified absent; one lost in an incomplete basis is
 ## Propagation-constant accuracy
 
 `basis.beta_accuracy(mode_index, relative_tolerance=0.01, absolute_tolerance_rad_per_m=0.0)` returns an owned `BetaAccuracy` assessment. Both guided and windowed modal bases expose this method. Use `quality.imaginary.require_value()` for guarded component access; unresolved or unavailable accuracy raises `AccuracyUnavailable`. See [mode accuracy](guides/mode-accuracy.md) for units, evidence and limitations.
+
+`basis.refine_beta(mode_index, relative_tolerance=0.01,
+absolute_tolerance_rad_per_m=0.0, matching_z_m=None, max_updates=16)` performs
+explicit physical-coordinate finishing and returns an owned `BetaRefinement`.
+Its `beta_rad_per_m`, `n_eff`, `original_beta_rad_per_m`, component assessments
+and two matching-run records remain separate from the unchanged source basis.
+See [mode accuracy](guides/mode-accuracy.md) for the support envelope and examples.

@@ -1547,3 +1547,198 @@ impl Record for BetaAccuracy {
         Ok(())
     }
 }
+
+pub const PHYSICAL_BETA_REFINEMENT_SCHEMA: &str = "lamina.physical_beta_refinement";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalBetaSource {
+    pub native_units: String,
+    pub native_coordinate: C2,
+    pub native_characteristic: C2,
+    pub native_derivative: C2,
+    pub native_residual_floor: Option<f64>,
+    pub native_enclosure: [f64; 4],
+    pub exterior_roots_rad_per_m: [C2; 2],
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalBetaRun {
+    pub matching_z_m: f64,
+    pub beta_rad_per_m: C2,
+    pub residual_per_m: C2,
+    pub beta_derivative: C2,
+    pub last_correction_rad_per_m: C2,
+    pub denominator_condition: f64,
+    pub updates: usize,
+    pub evaluations: usize,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalBetaRefinement {
+    pub schema: String,
+    pub schema_version: u32,
+    pub conventions: Conventions,
+    pub assumption: String,
+    pub local_assumption: String,
+    pub input_hash: String,
+    pub mode_index: usize,
+    pub source_backend: String,
+    pub source_channel: String,
+    pub polarisation: String,
+    pub characteristic: String,
+    pub real_axis_enforced: bool,
+    pub channel_evaluations: usize,
+    pub indicator_is_bound: bool,
+    pub original_beta_rad_per_m: C2,
+    pub beta_rad_per_m: C2,
+    pub k0_rad_per_m: f64,
+    pub relative_tolerance: f64,
+    pub absolute_tolerance_rad_per_m: f64,
+    pub max_updates: usize,
+    pub real: AccuracyComponent,
+    pub imaginary: AccuracyComponent,
+    pub source: PhysicalBetaSource,
+    pub runs: [PhysicalBetaRun; 2],
+}
+impl Record for PhysicalBetaRefinement {
+    const SCHEMA: &'static str = PHYSICAL_BETA_REFINEMENT_SCHEMA;
+    const VERSION: u32 = 1;
+    fn identity(&self) -> (&str, u32) {
+        (&self.schema, self.schema_version)
+    }
+    fn conventions(&self) -> Option<&Conventions> {
+        Some(&self.conventions)
+    }
+    fn check(&self) -> Result<(), String> {
+        let bad = || "inconsistent physical beta refinement evidence".to_string();
+        let close = |a: f64, b: f64| {
+            a.is_finite()
+                && b.is_finite()
+                && (a - b).abs() <= 128.0 * f64::EPSILON * a.abs().max(b.abs())
+        };
+        let finite = |a: C2| a.into_iter().all(f64::is_finite);
+        if self.local_assumption
+            != "caller_assumed_holomorphic_in_k0_and_beta_and_regular_in_thickness"
+            || self.channel_evaluations
+                != if self.source_channel == "coupled" {
+                    2
+                } else {
+                    0
+                }
+            || self.characteristic != "core.scalar_state_ratio"
+            || self.indicator_is_bound
+            || !self.k0_rad_per_m.is_finite()
+            || self.k0_rad_per_m <= 0.0
+            || !self.relative_tolerance.is_finite()
+            || self.relative_tolerance < 0.0
+            || !self.absolute_tolerance_rad_per_m.is_finite()
+            || self.absolute_tolerance_rad_per_m < 0.0
+            || !(2..=256).contains(&self.max_updates)
+            || !["TE", "TM"].contains(&self.polarisation.as_str())
+            || !["TE", "TM", "coupled"].contains(&self.source_channel.as_str())
+            || !["cm^-1", "dimensionless"].contains(&self.source.native_units.as_str())
+        {
+            return Err(bad());
+        }
+        for p in [
+            self.original_beta_rad_per_m,
+            self.beta_rad_per_m,
+            self.source.native_coordinate,
+            self.source.native_characteristic,
+            self.source.native_derivative,
+            self.source.exterior_roots_rad_per_m[0],
+            self.source.exterior_roots_rad_per_m[1],
+        ] {
+            if !finite(p) {
+                return Err(bad());
+            }
+        }
+        let bounds = self.source.native_enclosure;
+        if !bounds.into_iter().all(f64::is_finite)
+            || bounds[0] >= bounds[1]
+            || bounds[2] >= bounds[3]
+            || self
+                .source
+                .native_residual_floor
+                .is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            return Err(bad());
+        }
+        for r in &self.runs {
+            if !r.matching_z_m.is_finite()
+                || !r.denominator_condition.is_finite()
+                || r.denominator_condition <= 0.0
+                || r.denominator_condition > 1.0 + 128.0 * f64::EPSILON
+                || r.updates > self.max_updates
+                || r.evaluations != r.updates + 1
+                || ![
+                    r.beta_rad_per_m,
+                    r.residual_per_m,
+                    r.beta_derivative,
+                    r.last_correction_rad_per_m,
+                ]
+                .into_iter()
+                .all(finite)
+            {
+                return Err(bad());
+            }
+            let f = lamina_mode::Complex::new(r.residual_per_m[0], r.residual_per_m[1]);
+            let d = lamina_mode::Complex::new(r.beta_derivative[0], r.beta_derivative[1]);
+            if d.norm() == 0.0 {
+                return Err(bad());
+            }
+            let correction = f / d;
+            if !close(correction.re, r.last_correction_rad_per_m[0])
+                || !close(correction.im, r.last_correction_rad_per_m[1])
+            {
+                return Err(bad());
+            }
+        }
+        if self.runs[0].matching_z_m == self.runs[1].matching_z_m {
+            return Err(bad());
+        }
+        if self.real_axis_enforced
+            && (self.beta_rad_per_m[1] != 0.0
+                || self
+                    .source
+                    .exterior_roots_rad_per_m
+                    .iter()
+                    .any(|p| p[1] <= 0.0))
+        {
+            return Err(bad());
+        }
+        let beta = self.beta_rad_per_m;
+        let floor = 64.0 * f64::EPSILON * beta[0].abs().max(self.k0_rad_per_m);
+        let mut indicators = [
+            floor.max((self.runs[0].beta_rad_per_m[0] - self.runs[1].beta_rad_per_m[0]).abs()),
+            (64.0 * f64::EPSILON * beta[1].abs())
+                .max((self.runs[0].beta_rad_per_m[1] - self.runs[1].beta_rad_per_m[1]).abs()),
+        ];
+        for r in &self.runs {
+            indicators[0] = indicators[0].max(r.last_correction_rad_per_m[0].abs());
+            indicators[1] = indicators[1].max(r.last_correction_rad_per_m[1].abs()).max(
+                r.beta_derivative[1].abs() / r.beta_derivative[0].hypot(r.beta_derivative[1])
+                    * floor,
+            );
+        }
+        for (j, c) in [&self.real, &self.imaginary].into_iter().enumerate() {
+            let limit = self.absolute_tolerance_rad_per_m + self.relative_tolerance * beta[j].abs();
+            if !close(c.value_rad_per_m, beta[j])
+                || !close(beta[j], self.runs[0].beta_rad_per_m[j])
+                || !close(c.absolute_error_indicator_rad_per_m, indicators[j])
+                || !close(c.requested_tolerance_rad_per_m, limit)
+                || c.status != "estimated_resolved"
+                || c.absolute_error_indicator_rad_per_m > limit
+            {
+                return Err(bad());
+            }
+            let relative = indicators[j] / beta[j].abs();
+            match c.relative_error_indicator {
+                Some(v) if beta[j] != 0.0 && close(v, relative) => {}
+                None if beta[j] == 0.0 || !relative.is_finite() => {}
+                _ => return Err(bad()),
+            }
+        }
+        Ok(())
+    }
+}

@@ -28,6 +28,7 @@ from . import _native
 from ._native import (
     DerivativesFailed,
     AccuracyUnavailable,
+    RefinementFailed,
     EnumerationFailed,
     FieldsFailed,
     IntegrationFailed,
@@ -129,6 +130,10 @@ __all__ = [
     "DerivativesFailed",
     "IntegrationFailed",
     "AccuracyUnavailable",
+    "RefinementFailed",
+    "BetaRefinement",
+    "BetaRefinementSource",
+    "BetaRefinementRun",
     "AccuracyComponent",
     "BetaAccuracyEvidence",
     "BetaAccuracy",
@@ -1469,6 +1474,22 @@ class GuidedBasis(_Record):
         return GroupIndex.from_dict(json.loads(text))
 
 
+    def refine_beta(self, mode_index: int, relative_tolerance: float = 0.01,
+                    absolute_tolerance_rad_per_m: float = 0.0,
+                    matching_z_m: float | None = None, max_updates: int = 16) -> BetaRefinement:
+        """Explicit physical-beta finishing with separately retained evidence.
+
+        The basis, raw modal coordinates and existing records are unchanged.
+        Initially supports isolated fixed-frequency scalar/separable isotropic
+        poles in lossless open stacks with an eligible matching chart. Raises
+        RefinementFailed when support or numerical qualification is unavailable.
+        Component indicators are empirical, not rigorous error bounds.
+        """
+        text = self._solver().refine_beta(int(mode_index), float(relative_tolerance),
+            float(absolute_tolerance_rad_per_m),
+            None if matching_z_m is None else float(matching_z_m), int(max_updates))
+        return BetaRefinement.from_dict(json.loads(text))
+
     def beta_accuracy(self, mode_index: int, relative_tolerance: float = 0.01,
                       absolute_tolerance_rad_per_m: float = 0.0) -> BetaAccuracy:
         """Assess the numerical resolution of beta's real and imaginary parts.
@@ -2199,6 +2220,109 @@ class BetaAccuracy(_Record):
             d["mode_index"], d["source_backend"], d["relative_tolerance"], d["absolute_tolerance_rad_per_m"],
             AccuracyComponent.from_dict(d["real"]), AccuracyComponent.from_dict(d["imaginary"]),
             BetaAccuracyEvidence.from_dict(d["evidence"]))
+
+
+@dataclass(frozen=True)
+class BetaRefinementSource:
+    native_units: str
+    native_coordinate: complex
+    native_characteristic: complex
+    native_derivative: complex
+    native_residual_floor: float | None
+    native_enclosure: tuple[float, float, float, float]
+    exterior_roots_rad_per_m: tuple[complex, complex]
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(native_units=self.native_units, native_coordinate=_pair(self.native_coordinate),
+            native_characteristic=_pair(self.native_characteristic), native_derivative=_pair(self.native_derivative),
+            native_residual_floor=self.native_residual_floor, native_enclosure=list(self.native_enclosure),
+            exterior_roots_rad_per_m=[_pair(v) for v in self.exterior_roots_rad_per_m])
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> BetaRefinementSource:
+        return cls(d["native_units"], _c(d["native_coordinate"]), _c(d["native_characteristic"]),
+            _c(d["native_derivative"]), d["native_residual_floor"], tuple(d["native_enclosure"]),
+            tuple(_c(v) for v in d["exterior_roots_rad_per_m"]))
+
+
+@dataclass(frozen=True)
+class BetaRefinementRun:
+    matching_z_m: float
+    beta_rad_per_m: complex
+    residual_per_m: complex
+    beta_derivative: complex
+    last_correction_rad_per_m: complex
+    denominator_condition: float
+    updates: int
+    evaluations: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: _pair(getattr(self, name)) if name in (
+            "beta_rad_per_m", "residual_per_m", "beta_derivative", "last_correction_rad_per_m")
+            else getattr(self, name) for name in self.__dataclass_fields__}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> BetaRefinementRun:
+        return cls(**{name: _c(d[name]) if name in (
+            "beta_rad_per_m", "residual_per_m", "beta_derivative", "last_correction_rad_per_m")
+            else d[name] for name in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True, eq=False)
+class BetaRefinement(_Record):
+    """Owned physical coordinate and evidence; does not modify its source basis."""
+    conventions: Mapping[str, str]
+    assumption: str
+    local_assumption: str
+    input_hash: str
+    mode_index: int
+    source_backend: str
+    source_channel: str
+    polarisation: str
+    characteristic: str
+    real_axis_enforced: bool
+    channel_evaluations: int
+    indicator_is_bound: bool
+    original_beta_rad_per_m: complex
+    beta_rad_per_m: complex
+    k0_rad_per_m: float
+    relative_tolerance: float
+    absolute_tolerance_rad_per_m: float
+    max_updates: int
+    real: AccuracyComponent
+    imaginary: AccuracyComponent
+    source: BetaRefinementSource
+    runs: tuple[BetaRefinementRun, BetaRefinementRun]
+    _kind = "physical_beta_refinement"
+
+    @property
+    def n_eff(self) -> complex:
+        return self.beta_rad_per_m / self.k0_rad_per_m
+
+    @property
+    def original_n_eff(self) -> complex:
+        return self.original_beta_rad_per_m / self.k0_rad_per_m
+
+    @property
+    def matching_evaluations(self) -> int:
+        return self.channel_evaluations + sum(r.evaluations for r in self.runs)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = {name: getattr(self, name) for name in self.__dataclass_fields__}
+        d.update(schema="lamina.physical_beta_refinement", schema_version=1,
+            conventions=dict(self.conventions), original_beta_rad_per_m=_pair(self.original_beta_rad_per_m),
+            beta_rad_per_m=_pair(self.beta_rad_per_m), real=self.real.to_dict(), imaginary=self.imaginary.to_dict(),
+            source=self.source.to_dict(), runs=[r.to_dict() for r in self.runs])
+        return d
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> BetaRefinement:
+        values = {name: d[name] for name in cls.__dataclass_fields__}
+        values.update(conventions=MappingProxyType(dict(d["conventions"])),
+            original_beta_rad_per_m=_c(d["original_beta_rad_per_m"]), beta_rad_per_m=_c(d["beta_rad_per_m"]),
+            real=AccuracyComponent.from_dict(d["real"]), imaginary=AccuracyComponent.from_dict(d["imaginary"]),
+            source=BetaRefinementSource.from_dict(d["source"]), runs=tuple(BetaRefinementRun.from_dict(r) for r in d["runs"]))
+        return cls(**values)
 
 
 # ---------------------------------------------------------------- pairings
@@ -3475,6 +3599,22 @@ class ModalBasis(_Record):
         """
         return _field_arrays(self._solver(), z_m, self.modes if modes is None else modes, side)
 
+
+    def refine_beta(self, mode_index: int, relative_tolerance: float = 0.01,
+                    absolute_tolerance_rad_per_m: float = 0.0,
+                    matching_z_m: float | None = None, max_updates: int = 16) -> BetaRefinement:
+        """Explicit physical-beta finishing with separately retained evidence.
+
+        The basis, raw modal coordinates and existing records are unchanged.
+        Initially supports isolated fixed-frequency scalar/separable isotropic
+        poles in lossless open stacks with an eligible matching chart. Raises
+        RefinementFailed when support or numerical qualification is unavailable.
+        Component indicators are empirical, not rigorous error bounds.
+        """
+        text = self._solver().refine_beta(int(mode_index), float(relative_tolerance),
+            float(absolute_tolerance_rad_per_m),
+            None if matching_z_m is None else float(matching_z_m), int(max_updates))
+        return BetaRefinement.from_dict(json.loads(text))
 
     def beta_accuracy(self, mode_index: int, relative_tolerance: float = 0.01,
                       absolute_tolerance_rad_per_m: float = 0.0) -> BetaAccuracy:

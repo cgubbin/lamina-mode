@@ -16,6 +16,7 @@ mod integrals;
 mod materials;
 mod pair;
 mod records;
+mod refinement;
 mod sens;
 mod solve;
 mod tabulated;
@@ -66,6 +67,12 @@ create_exception!(
     DerivativesFailed,
     LaminaError,
     "Local derivative evaluation failed."
+);
+create_exception!(
+    _native,
+    RefinementFailed,
+    LaminaError,
+    "Physical beta refinement failed; source basis is unchanged."
 );
 create_exception!(
     _native,
@@ -135,6 +142,48 @@ struct NativeBasis {
 
 #[pymethods]
 impl NativeBasis {
+    fn refine_beta(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        relative_tolerance: f64,
+        absolute_tolerance_rad_per_m: f64,
+        matching_z_m: Option<f64>,
+        max_updates: usize,
+    ) -> PyResult<String> {
+        let point = self
+            .solved
+            .basis
+            .modes
+            .get(mode_index)
+            .ok_or_else(|| InvalidInput::new_err("mode index out of range"))?;
+        let record = py
+            .detach(|| {
+                refinement::record(
+                    point,
+                    &self.solved.record.input_hash,
+                    &self.solved.record.assumption,
+                    mode_index,
+                    refinement::Controls {
+                        relative: relative_tolerance,
+                        absolute: absolute_tolerance_rad_per_m,
+                        matching: matching_z_m,
+                        max_updates,
+                    },
+                )
+            })
+            .map_err(|e| {
+                if matches!(
+                    e.cause,
+                    lamina_mode::PhysicalBetaRefinementError::InvalidSettings
+                ) {
+                    InvalidInput::new_err(e.to_string())
+                } else {
+                    RefinementFailed::new_err(format!("{e}: {:?}", e.cause))
+                }
+            })?;
+        json(&record)
+    }
     fn beta_accuracy(
         &self,
         py: Python<'_>,
@@ -402,6 +451,49 @@ struct NativeModalBasis {
 
 #[pymethods]
 impl NativeModalBasis {
+    fn refine_beta(
+        &self,
+        py: Python<'_>,
+        mode_index: usize,
+        relative_tolerance: f64,
+        absolute_tolerance_rad_per_m: f64,
+        matching_z_m: Option<f64>,
+        max_updates: usize,
+    ) -> PyResult<String> {
+        let point = self
+            .solved
+            .basis
+            .modes
+            .get(mode_index)
+            .map(|m| &m.point)
+            .ok_or_else(|| InvalidInput::new_err("mode index out of range"))?;
+        let record = py
+            .detach(|| {
+                refinement::record(
+                    point,
+                    &self.solved.record.input_hash,
+                    &self.solved.record.assumption,
+                    mode_index,
+                    refinement::Controls {
+                        relative: relative_tolerance,
+                        absolute: absolute_tolerance_rad_per_m,
+                        matching: matching_z_m,
+                        max_updates,
+                    },
+                )
+            })
+            .map_err(|e| {
+                if matches!(
+                    e.cause,
+                    lamina_mode::PhysicalBetaRefinementError::InvalidSettings
+                ) {
+                    InvalidInput::new_err(e.to_string())
+                } else {
+                    RefinementFailed::new_err(format!("{e}: {:?}", e.cause))
+                }
+            })?;
+        json(&record)
+    }
     fn beta_accuracy(
         &self,
         py: Python<'_>,
@@ -793,6 +885,7 @@ fn canonical(kind: &str, json: &str) -> PyResult<(String, String)> {
         "guided_sensitivity" => go::<rec::GuidedSensitivity>(json),
         "group_index" => go::<rec::GroupIndex>(json),
         "beta_accuracy" => go::<rec::BetaAccuracy>(json),
+        "physical_beta_refinement" => go::<rec::PhysicalBetaRefinement>(json),
         "field_integrals" => go::<rec::FieldIntegrals>(json),
         "guided_power_overlap" => go::<rec::PowerOverlap>(json),
         "guided_overlap_sensitivity" => go::<rec::OverlapSensitivity>(json),
@@ -908,6 +1001,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DerivativesFailed", py.get_type::<DerivativesFailed>())?;
     m.add("IntegrationFailed", py.get_type::<IntegrationFailed>())?;
     m.add("AccuracyUnavailable", py.get_type::<AccuracyUnavailable>())?;
+    m.add("RefinementFailed", py.get_type::<RefinementFailed>())?;
     m.add_class::<NativeBasis>()?;
     m.add_class::<NativeModalBasis>()?;
     m.add_class::<NativePartialModalBasis>()?;

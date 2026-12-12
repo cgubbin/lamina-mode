@@ -208,3 +208,21 @@ def test_beta_accuracy_restores_controls_on_result_and_failure(controls, mode):
         assert dll.fenv_get() == saved
     finally:
         dll.fenv_set(original)
+
+@pytest.mark.parametrize("mode",[0,0x8000,0x40,0x8040])
+def test_physical_beta_finishing_restores_caller_controls(controls,mode):
+    from test_beta_accuracy import solve
+    dll,_=controls
+    b=solve(2e-6,(1e-20,1e-10))
+    expected=b.refine_beta(0).to_json()
+    original=dll.fenv_get()
+    try:
+        saved=0x1FA1|mode
+        dll.fenv_set(saved)
+        assert b.refine_beta(0).to_json()==expected
+        assert dll.fenv_get()==saved
+        with pytest.raises(lamina.InvalidInput):b.refine_beta(0,max_updates=0)
+        assert dll.fenv_get()==saved
+        with pytest.raises(lamina.RefinementFailed):b.refine_beta(0,matching_z_m=-1.)
+        assert dll.fenv_get()==saved
+    finally:dll.fenv_set(original)
