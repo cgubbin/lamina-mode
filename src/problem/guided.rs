@@ -109,6 +109,41 @@ impl Quadratic {
         }
     }
 
+    /// Coefficient rates obtained by differentiating the same inverse xz block
+    /// used by `of`. The direction must preserve the separable tensor class.
+    fn rate(tensors: &[Tensor; 2], rates: &[Tensor; 2], pol: Polarisation) -> Self {
+        let (block, rate, v) = match pol {
+            Polarisation::TransverseMagnetic => (&tensors[0], &rates[0], rates[1][1][1]),
+            Polarisation::TransverseElectric => (&tensors[1], &rates[1], rates[0][1][1]),
+        };
+        let det = block[0][0] * block[2][2] - block[0][2] * block[2][0];
+        let det_rate = rate[0][0] * block[2][2] + block[0][0] * rate[2][2]
+            - rate[0][2] * block[2][0]
+            - block[0][2] * rate[2][0];
+        let q = Self::of(tensors, pol);
+        Self {
+            a: (rate[2][2] - q.a * det_rate) / det,
+            b: (-(rate[0][2] + rate[2][0]) - q.b * det_rate) / det,
+            c: (rate[0][0] - q.c * det_rate) / det,
+            v,
+        }
+    }
+
+    /// Implicit derivative of the outward quadratic at a fixed analytic sheet.
+    /// Here n is outward; its signed eigenvalue is sign*n.
+    fn directional_rate(&self, rate: Self, xi: C, xi_rate: C, sign: f64) -> Option<(C, C)> {
+        let n = self.outward(xi, sign).0;
+        let denominator = 2.0 * self.a * n - sign * self.b * xi;
+        if denominator == C::ZERO || !denominator.re.is_finite() || !denominator.im.is_finite() {
+            return None;
+        }
+        let along = rate.a * n * n - sign * rate.b * xi * n + rate.c * xi * xi - rate.v
+            + (-sign * self.b * n + 2.0 * self.c * xi) * xi_rate;
+        let dn = -along / denominator;
+        (n.re.is_finite() && n.im.is_finite() && dn.re.is_finite() && dn.im.is_finite())
+            .then_some((n, dn))
+    }
+
     /// `ξ²` of the branch point.
     fn line_squared(&self) -> C {
         4.0 * self.a * self.v / (4.0 * self.a * self.c - self.b * self.b)
@@ -471,8 +506,9 @@ impl GuidedExteriors {
 
     /// The β-rate of each open side's outward wavenumbers along a direction
     /// in which k0 changes at `k0_rate`, β at `beta_rate` and the exterior
-    /// tensors at `rates` ([ε', μ'] per side), from a Cauchy integral of the
-    /// continued roots; a double root enters through its mean.
+    /// tensors at `rates` ([ε', μ'] per side). Separable-preserving directions
+    /// use analytic quadratic derivatives; other directions use a Cauchy
+    /// integral of the continued roots, with a double root entering by its mean.
     pub(crate) fn rates(
         &self,
         beta: C,
@@ -486,6 +522,41 @@ impl GuidedExteriors {
                 continue;
             };
             let base = exterior.tensors();
+            // A separability-preserving direction has exact first-order
+            // quadratic continuation. Avoid Cauchy aliasing near a light line.
+            // Nonseparable perturbations retain the existing subspace path.
+            if let Exterior::Separable { te, tm, .. } = exterior
+                && separable(&rates[side])
+            {
+                let xi = beta / self.k0;
+                let xi_rate = (beta_rate - xi * k0_rate) / self.k0;
+                let channels: &[Polarisation] = match self.channel {
+                    Channel::TransverseElectric => &[Polarisation::TransverseElectric],
+                    Channel::TransverseMagnetic => &[Polarisation::TransverseMagnetic],
+                    Channel::Coupled => &[
+                        Polarisation::TransverseElectric,
+                        Polarisation::TransverseMagnetic,
+                    ],
+                };
+                let mut result = [C::ZERO; 2];
+                for (i, &pol) in channels.iter().enumerate() {
+                    let q = match pol {
+                        Polarisation::TransverseElectric => te,
+                        Polarisation::TransverseMagnetic => tm,
+                    };
+                    let dq = Quadratic::rate(base, &rates[side], pol);
+                    let (n, dn) = q.directional_rate(dq, xi, xi_rate, SIGNS[side])?;
+                    result[i] = k0_rate * n + self.k0 * dn;
+                    if !result[i].re.is_finite() || !result[i].im.is_finite() {
+                        return None;
+                    }
+                }
+                if channels.len() == 1 {
+                    result[1] = result[0];
+                }
+                out[side] = Some(result);
+                continue;
+            }
             let values = |t: C| -> Option<Vec<C>> {
                 let k0 = self.k0 + t * k0_rate;
                 let tensors = std::array::from_fn(|m| {
@@ -1044,5 +1115,84 @@ mod tests {
             ))
         );
         assert!(problem.zeros_in(&domain).is_err());
+    }
+}
+
+#[cfg(test)]
+mod analytic_rate_tests {
+    use super::*;
+    fn diagonal(v: [f64; 3]) -> Tensor {
+        std::array::from_fn(|i| std::array::from_fn(|j| C::from(if i == j { v[i] } else { 0.0 })))
+    }
+    #[test]
+    fn isotropic_dispersive_rates_follow_the_independent_dispersion_identity() {
+        let tensors = [diagonal([2.25; 3]), diagonal([1.0; 3])];
+        let rates = [diagonal([0.13; 3]), diagonal([-0.07; 3])];
+        for k0 in [1.0, 4e4] {
+            for sign in [-1.0, 1.0] {
+                let beta = C::from(sign * 1.500059268295079 * k0);
+                let dk = 0.21 * k0;
+                let db = C::from(-0.08 * k0);
+                let ext = GuidedExteriors {
+                    k0,
+                    channel: Channel::Coupled,
+                    sides: [Some(Exterior::new(tensors)), Some(Exterior::new(tensors))],
+                };
+                let got = ext.rates(beta, dk, db, [rates; 2]).unwrap();
+                let kap = (2.25 * k0 * k0 - beta * beta).sqrt();
+                let expected = ((0.13 - 2.25 * 0.07) * k0 * k0 + 4.5 * k0 * dk - 2.0 * beta * db)
+                    / (2.0 * kap);
+                for rate in got.into_iter().flatten().flatten() {
+                    assert!((rate - expected).norm() < 1e-10 * expected.norm());
+                }
+            }
+        }
+    }
+    #[test]
+    fn separable_tensor_and_coordinate_rates_match_refined_directional_differences() {
+        let mut tensors = [diagonal([2.1, 2.4, 2.8]), diagonal([1.1, 1.2, 1.3])];
+        tensors[0][0][2] = 0.12.into();
+        tensors[0][2][0] = 0.12.into();
+        let mut rates = [diagonal([0.13, -0.08, 0.09]), diagonal([-0.07, 0.04, 0.03])];
+        rates[0][0][2] = (-0.03).into();
+        rates[0][2][0] = (-0.03).into();
+        for sign in [-1.0, 1.0] {
+            for pol in [
+                Polarisation::TransverseElectric,
+                Polarisation::TransverseMagnetic,
+            ] {
+                let q = Quadratic::of(&tensors, pol);
+                let dq = Quadratic::rate(&tensors, &rates, pol);
+                let xi = C::from(2.3);
+                let dxi = C::from(-0.2);
+                let (_, got) = q.directional_rate(dq, xi, dxi, sign).unwrap();
+                let at = |t: f64| {
+                    let shifted = std::array::from_fn(|m| {
+                        std::array::from_fn(|i| {
+                            std::array::from_fn(|j| tensors[m][i][j] + t * rates[m][i][j])
+                        })
+                    });
+                    Quadratic::of(&shifted, pol).outward(xi + t * dxi, sign).0
+                };
+                for h in [1e-4, 5e-5] {
+                    let fd = (at(h) - at(-h)) / (2.0 * h);
+                    assert!((got - fd).norm() < 1e-8 * got.norm());
+                }
+            }
+        }
+    }
+    #[test]
+    fn threshold_and_nonfinite_rates_are_explicitly_unavailable() {
+        let tensors = [diagonal([2.25; 3]), diagonal([1.0; 3])];
+        let ext = GuidedExteriors {
+            k0: 1.0,
+            channel: Channel::Coupled,
+            sides: [Some(Exterior::new(tensors)), None],
+        };
+        let zero = [[[C::ZERO; 3]; 3]; 2];
+        assert!(ext.rates(1.5.into(), 1.0, C::ZERO, [zero; 2]).is_none());
+        let mut bad = zero;
+        bad[0][0][0] = C::new(f64::NAN, 0.0);
+        assert!(ext.rates(1.6.into(), 1.0, C::ZERO, [bad; 2]).is_none());
     }
 }

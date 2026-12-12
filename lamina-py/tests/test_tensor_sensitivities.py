@@ -297,3 +297,25 @@ def test_a_hybrid_group_index_is_certified(hybrid):
     w = basis.sensitivity(0, lamina.Parameter.wavelength()).dbeta_rad_per_m
     # Constant materials: dβ/dλ = −(k0/λ) dβ/dk0.
     assert w == pytest.approx(-K0 / WAVELENGTH * g.derivative, rel=1e-12)
+
+
+@pytest.mark.parametrize("wavelength", [1.50e-6, 1.55e-6, 1.559e-6])
+@pytest.mark.parametrize("direction", ["forward", "backward"])
+def test_near_cutoff_combined_group_index_matches_scalar(wavelength, direction):
+    stack = lamina.Stack(2.25, [(12.0, 0.5e-6)], 2.25)
+    combined = lamina.enumerate_guided_modes(
+        stack, lamina.GuidedRequest(wavelength, family="all", direction=direction), strict=True
+    )
+    scalar = lamina.enumerate_guided_modes(
+        stack, lamina.GuidedRequest(wavelength, family="TM", direction=direction), strict=True
+    )
+    weak = min(scalar.modes, key=lambda m: abs(m.n_eff.real))
+    matched = min(combined.modes, key=lambda m: abs(m.n_eff - weak.n_eff))
+    group = combined.group_index(matched.index)
+    reference = scalar.group_index(weak.index)
+    assert group.relative_discrepancy < 1e-8
+    assert group.value == pytest.approx(reference.value, rel=1e-9)
+    if wavelength == 1.55e-6:
+        # Independently differentiated high-precision symmetric slab dispersion.
+        expected = 1.5164943404618575 * (1 if direction == "forward" else -1)
+        assert group.value == pytest.approx(expected, abs=1e-10)

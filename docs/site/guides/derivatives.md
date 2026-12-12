@@ -114,3 +114,47 @@ $$
 $$
 
 The design layer composes these quantities and availability information. A missing Hessian term is not zero. The [multilayer comparison](../tutorials/layer-design.md) shows shared bilayers, supercells and independent thicknesses under one objective, including the actual first-order solve count.
+
+## Group index near a light line
+
+For a lossless guided mode, `basis.group_index(index)` compares two independent
+calculations:
+
+$$
+n_g=\frac{d\beta}{dk_0},\qquad n_g=\frac{cW}{P}.
+$$
+
+The first follows the characteristic with material dispersion included; the
+second integrates the mode's dispersive energy and longitudinal power. A failed
+certificate raises an error rather than returning an unchecked value.
+
+```python
+stack = lamina.Stack(2.25, [(12.0, 0.5e-6)], 2.25)
+basis = lamina.enumerate_guided_modes(
+    stack, lamina.GuidedRequest(1.55e-6, family="all"), strict=True
+)
+for mode in basis.modes:
+    group = basis.group_index(mode.index)
+    print(mode.n_eff, group.value, group.relative_discrepancy)
+```
+
+Exterior continuation matters close to cutoff. For an isotropic exterior,
+
+$$
+\kappa^2=\epsilon\mu k_0^2-\beta^2,\qquad
+\kappa_p=
+\frac{(\epsilon_p\mu+\epsilon\mu_p)k_0^2
+      +2\epsilon\mu k_0(k_0)_p-2\beta\beta_p}{2\kappa}.
+$$
+
+More generally, separable exterior tensors admit one quadratic per
+polarisation. Lamina differentiates those quadratics analytically when the
+perturbation preserves separability. The combined channel retains its full
+vectorial mode context and can still follow supported perturbations coupling
+the two polarisation families. Such coupling perturbations use their existing
+continuation path; they are not treated as scalar quadratic perturbations.
+
+At a light line the outgoing and incoming roots meet, and the denominator can
+vanish. Analytic differentiation does not remove this physical singularity or
+extend the supported guided domain. A degenerate modal subspace also does not
+acquire unique individual modal derivatives through this calculation.
