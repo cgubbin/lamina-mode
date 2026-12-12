@@ -7,8 +7,8 @@
       "version": "0.3.4"
     },
     "lamina-core": {
-      "ref": "2da0a8d6db27236046a0d2e6cdfb2948a8041620",
-      "version": "0.2.7"
+      "ref": "e20130f2d6017a061e362e78753be98e8b746610",
+      "version": "0.2.8"
     },
     "lamina-units": {
       "ref": "8caef3a00d36866cfb05d9aad452f5f7bd4fb91d",
@@ -24,6 +24,7 @@
     "Additive constitutive snapshot bridge; retained mode/Python and Green independent radiation reference gates, 6 December 2026.",
     "Explicit finite-distance SOI recovery: six TE/TM cases checked against independent 120-digit scalar Maxwell fields; separate sheet/off-root controls and unchanged strict gates. See docs/finite-distance-fields.md and tests/finite_distance_fields.rs.",
     "Coupled complex-window roots and vector fields qualified against independent Maxwell matching; explicit basis/pole-normalisation distinction and native IEEE boundary qualification. See docs/complex-coupled-basis.md, docs/floating-point-environment.md and maintained regressions.",
-    "Explicit physical-beta finishing with immutable native evidence: independent weak scalar references, TE/TM factors, matching-location stability, source-channel preservation and protected Python boundary checks. See tests/physical_beta_refinement.rs and lamina-py/tests/test_beta_refinement.py."
+    "Explicit physical-beta finishing with immutable native evidence: independent weak scalar references, TE/TM factors, matching-location stability, source-channel preservation and protected Python boundary checks. See tests/physical_beta_refinement.rs and lamina-py/tests/test_beta_refinement.py.",
+    "Coordinated PR81/82/83 qualification: guarded imaginary-coordinate consumption, stable near-cutoff group derivatives and explicit physical-beta refinement. Reviewed numerical head 0f5895cb006f33f1686713ae24ab8ee495568070; 536 Python tests, 114 published Green compatibility checks, independent high-precision TE/TM references and exact-head remote qualification."
   ]
 }
