@@ -150,3 +150,54 @@ fn failed_finishing_retains_original_point_and_budget_evidence() {
     assert_eq!(last.evaluations, 3);
     assert!(last.beta_per_cm.re.is_finite());
 }
+
+#[test]
+fn finishing_preserves_a_transfer_search_gauge_and_matches_the_scattering_reference() {
+    use lamina_core::Transfer2;
+    let (stack, request) = problem(0.5e-6, [1e-7, 1e-3]);
+    let basis = modal_basis_in_window_with(&Scatter2::new(), stack.clone(), request).unwrap();
+    let source = &basis.modes[0].point;
+    let k = source.signature().unwrap().k0.re;
+    let problem = PropagationProblem::with_backend(
+        stack,
+        k,
+        Polarisation::TransverseElectric,
+        Transfer2::new(),
+    )
+    .unwrap();
+    let provenance = source.provenance();
+    let reference = source
+        .refine_beta_with(assumption(), Default::default())
+        .unwrap();
+    for sign in [-1.0, 1.0] {
+        let selection = ReferenceSelection::Coordinate {
+            reference: provenance.reference(),
+            coordinate: sign * provenance.reference_coordinate(),
+        };
+        let domain = problem
+            .domain(
+                provenance.requested_bounds(),
+                selection,
+                ConformalChartConfig::default(),
+                provenance.assumption(),
+            )
+            .unwrap();
+        let report = problem
+            .plan(vec![domain], vec![])
+            .unwrap()
+            .solve(Default::default(), Default::default(), Default::default())
+            .unwrap();
+        let point = report
+            .observations()
+            .iter()
+            .find(|p| sign * p.physical_coordinate().re > 0.0)
+            .unwrap()
+            .clone();
+        assert_eq!(point.backend(), std::any::type_name::<Transfer2>());
+        let finished = point
+            .refine_beta_with(assumption(), Default::default())
+            .unwrap();
+        assert_eq!(finished.original.backend(), point.backend());
+        assert!((finished.beta_per_cm.im / (sign * reference.beta_per_cm.im) - 1.0).abs() < 1e-6);
+    }
+}
